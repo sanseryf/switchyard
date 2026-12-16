@@ -131,9 +131,6 @@ def create_app(
             raise HTTPException(status_code=400, detail="payload must be a JSON object")
 
         existing = database.find_event(delivery)
-        if existing is not None:
-            return _duplicate_response(existing)
-
         event = request.headers.get("X-GitHub-Event", "unknown")
         routes = matching_routes(config, event, payload)
         prepared: list[tuple[str, str, str]] = []
@@ -141,10 +138,23 @@ def create_app(
             try:
                 body_text = build_body(route, event, delivery, payload)
             except RoutingError as exc:
-                # Do not persist the event: GitHub's retry should not be swallowed
-                # as a duplicate while the route is still broken.
+                # An already accepted event must still answer as a duplicate even if
+                # the route config broke later; a new event must not be swallowed.
+                if existing is not None:
+                    return _duplicate_response(existing)
                 raise HTTPException(status_code=500, detail=str(exc)) from exc
             prepared.append((route.id, route.destination, body_text))
+
+        if existing is not None:
+            repaired = database.add_missing_deliveries(
+                existing,
+                prepared,
+                payload=payload,
+                now=dispatch.now(),
+            )
+            if repaired:
+                background.add_task(dispatch.deliver_event, existing)
+            return _duplicate_response(existing)
 
         event_id, duplicate = database.add_event_with_deliveries(
             delivery,

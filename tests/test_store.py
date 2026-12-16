@@ -104,6 +104,25 @@ def test_event_and_deliveries_are_inserted_atomically(tmp_path: Path) -> None:
         assert len(store.due_deliveries(20.0)) == 2
 
 
+def test_missing_deliveries_are_repaired_without_duplicating_existing_routes(
+    tmp_path: Path,
+) -> None:
+    with Store(tmp_path / "db.sqlite") as store:
+        event_id, _ = store.add_event("d-1", "push", {"a": 1})
+        store.add_delivery(event_id, "route-a", "http://a.test/", "{}", {"a": 1}, now=10.0)
+        added = store.add_missing_deliveries(
+            event_id,
+            [
+                ("route-a", "http://a.test/", "{}"),
+                ("route-b", "http://b.test/", "{}"),
+            ],
+            payload={"a": 1},
+            now=11.0,
+        )
+        assert added == 1
+        assert len(store.pending_for_event(event_id)) == 2
+
+
 def test_claim_due_is_exclusive_until_the_lease_expires(tmp_path: Path) -> None:
     with Store(tmp_path / "db.sqlite") as store:
         event_id, _ = store.add_event("d-1", "push", {"a": 1})

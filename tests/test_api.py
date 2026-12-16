@@ -274,3 +274,41 @@ def test_replay_requires_the_same_origin_header(tmp_path: Path) -> None:
     assert letters
     response = client.post(f"/dlq/{letters[0]['id']}/replay")
     assert response.status_code == 403
+
+
+def test_duplicate_retry_repairs_missing_route_deliveries(tmp_path: Path) -> None:
+    routes = [
+        Route(
+            id="route-a",
+            event="push",
+            destination="http://a.test/",
+        ),
+        Route(
+            id="route-b",
+            event="push",
+            destination="http://b.test/",
+        ),
+    ]
+    config = make_config(tmp_path, routes=routes)
+    store = Store(config.database)
+    payload = push_payload()
+    event_id, _ = store.add_event("d-repair", "push", payload)
+    store.add_delivery(
+        event_id,
+        "route-a",
+        "http://a.test/",
+        json.dumps(payload),
+        payload,
+        now=1000.0,
+    )
+    dispatcher = Dispatcher(
+        config,
+        store,
+        transport=transport(lambda request: sink_response()),
+        clock=lambda: 1000.0,
+    )
+    client = TestClient(create_app(config, store=store, dispatcher=dispatcher, secret=SECRET))
+    response = post(client, payload, delivery="d-repair")
+    assert response.status_code == 200
+    assert response.json()["duplicate"] is True
+    assert len(store.recent_deliveries()) == 2

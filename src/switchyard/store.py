@@ -194,6 +194,38 @@ class Store:
         return dict(row) if row else None
 
     @_locked
+    def add_missing_deliveries(
+        self,
+        event_id: int,
+        deliveries: list[tuple[str, str, str]],
+        *,
+        payload: dict[str, Any],
+        now: float,
+    ) -> int:
+        """Repair a deduplicated event by adding routes it has no delivery for."""
+        existing = {
+            str(row["route_id"])
+            for row in self._connection.execute(
+                "SELECT DISTINCT route_id FROM deliveries WHERE event_id = ?", (event_id,)
+            )
+        }
+        added = 0
+        payload_text = json.dumps(payload, ensure_ascii=False)
+        with self._connection:
+            for route_id, destination, body in deliveries:
+                if route_id in existing:
+                    continue
+                self._connection.execute(
+                    "INSERT INTO deliveries "
+                    "(event_id, route_id, destination, body, payload, status, attempts, next_attempt_at) "
+                    "VALUES (?, ?, ?, ?, ?, 'pending', 0, ?)",
+                    (event_id, route_id, destination, body, payload_text, now),
+                )
+                existing.add(route_id)
+                added += 1
+        return added
+
+    @_locked
     def find_event(self, delivery: str) -> int | None:
         """Return the event id for a delivery header, or ``None`` if it is new."""
         row = self._connection.execute(

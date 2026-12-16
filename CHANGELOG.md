@@ -4,6 +4,14 @@ All notable changes to Switchyard are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [0.6.2] - 2026-12-16
+
+### Fixed
+
+- A duplicate GitHub delivery repairs an accepted event that is missing route
+  deliveries, without duplicating routes that already have a delivery row. The added
+  rows still go through the normal claim and delivery path.
+
 ## [0.6.1] - 2026-12-16
 
 ### Fixed
