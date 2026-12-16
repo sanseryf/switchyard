@@ -4,6 +4,23 @@ All notable changes to Switchyard are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [0.5.0] - 2026-12-16
+
+### Added
+
+- **Destination headers.** A route can set `headers`; values expand `${ENV}` at load
+  time and a missing variable fails startup. Secrets stay in the environment and are
+  not exposed by `/ui/routes`.
+- `/health` now checks the SQLite connection and returns 503 when it is unavailable.
+- SQLite access is serialized with a reentrant lock. FastAPI runs sync handlers and
+  background tasks on multiple threads; sharing one connection without a lock was a
+  real concurrency hazard.
+
+### Documentation
+
+- README documents headers, the environment expansion rule and the health check.
+- `docs/MODULES.md` and the documentation gate stay in sync with the new helpers.
+
 ## [0.4.0] - 2026-12-16
 
 ### Fixed

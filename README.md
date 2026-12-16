@@ -6,7 +6,7 @@
 > routing, retries with backoff, and a dead-letter queue where every entry carries
 > the grouped validation report that stopped it.
 
-**Status: v0.4.0.** Milestones M1–M3 are built: signed GitHub ingest, routing,
+**Status: v0.5.0.** Milestones M1–M3 are built: signed GitHub ingest, routing,
 reliable delivery and the DLQ. The Assay validation stage (M8 in the Assay
 architecture) is wired through the HTTP API: a payload Assay rejects is dead-lettered
 with its report attached, so the queue answers *why* instead of *what*. The dashboard
@@ -152,11 +152,15 @@ routes:
     transform:                   # optional: shape the outgoing JSON
       repository: payload.repository.full_name
       event: event
+    headers:                     # optional: destination headers
+      Authorization: Bearer ${DESTINATION_TOKEN}
     retries: 3
 ```
 
 `event` matches `X-GitHub-Event`; `action` optionally matches `payload.action`. Without
-`transform`, the destination receives `{event, delivery, payload}`.
+`transform`, the destination receives `{event, delivery, payload}`. Header values expand
+`${ENV}` at config load; a missing variable fails startup, and headers are not returned
+by the dashboard API or `GET /ui/routes`.
 
 Top-level options in the route file:
 
@@ -168,6 +172,10 @@ Top-level options in the route file:
 | `backoff_seconds` | `5.0` | Base for capped exponential retry backoff |
 | `max_body_bytes` | `10485760` | Reject webhook bodies larger than this |
 | `routes` | empty | The route list |
+
+Each route also accepts `headers` for destination authentication. Header values may use
+`${ENV}` placeholders; a missing variable fails at startup. `GET /health` verifies the
+SQLite connection as well as the process.
 
 Transform expressions must be dotted paths; malformed expressions and empty schemas fail
 at startup. A route's `assay` block accepts either `schema` or `schema_path`, not both.
