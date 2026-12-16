@@ -23,6 +23,7 @@ regression. Current release: 0.7.0.
 | ID | Severity | Finding | Evidence / regression test |
 | --- | --- | --- | --- |
 | SW-009 | High | Assay validation received a re-serialized object, so duplicate keys/BOM/syntax findings were lost. | Events store `raw`; claims attach it; Assay validation posts to `/assay/batch` `texts` and falls back to parsed payload for old events. `tests/test_api.py`. |
+| SW-012 | High | Missing Host/Origin validation and authentication; DNS rebinding could expose payloads/replay. | `allowed_hosts` allowlist (loopback/testserver by default), optional HTTP Basic auth with fail-closed missing env, and same-origin replay check. `tests/test_api.py`. |
 
 ## Open
 
@@ -30,7 +31,6 @@ regression. Current release: 0.7.0.
 | --- | --- | --- | --- |
 | SW-010 | Medium | Route removal/rename stranding; retired-route replay and route-set changes need an explicit contract. | Define snapshot/drain semantics; test route rename, removal, addition and replay. |
 | SW-011 | Medium | No retention/archival or worker heartbeat; database grows without bound and `/health` stays green when the worker stops. | Add prune/archive with safety checks, worker heartbeat, queue-age metrics and alerts. |
-| SW-012 | High | Missing Host/Origin validation and authentication; DNS rebinding can expose payloads/replay. | Add Host allowlist, optional auth for UI/API, and same-origin checks; keep private by default. |
 | SW-013 | Medium | Deployment docs need an installable systemd path, schema placement, Docker port fix and volume layout. | Correct README/deploy runbooks; add container smoke. |
 | SW-014 | Medium | Reason/status filters can still display the previous filter's rows, and the dashboard refresh/focus/dialog behavior is not accessible. | Add latest-wins request tokens; preserve focus across polls; give the drawer dialog semantics. |
 | SW-015 | Medium | No operator event/delivery lookup, paging, explicit resend, or rejected-webhook diagnostics. | Add lookup/paging, resend action, rejection counters and readiness checks. |

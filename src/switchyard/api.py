@@ -7,18 +7,23 @@ handles retries.
 
 from __future__ import annotations
 
+import base64
+import hmac
 import json
 import os
 import sqlite3
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 from fastapi import BackgroundTasks, FastAPI, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
+from starlette.middleware.trustedhost import TrustedHostMiddleware
+from starlette.responses import Response
 
 from . import __version__
 from .config import Config
@@ -42,6 +47,13 @@ def create_app(
     database = store or Store(config.database)
     dispatch = dispatcher or Dispatcher(config, database)
     webhook_secret = secret if secret is not None else os.environ.get(config.secret_env, "")
+    admin_password = (
+        os.environ.get(config.admin_password_env, "") if config.admin_password_env else None
+    )
+    if config.admin_password_env and not admin_password:
+        raise RuntimeError(
+            f"admin password environment variable {config.admin_password_env!r} is empty"
+        )
     templates = Jinja2Templates(directory=str(PACKAGE_DIR / "templates"))
 
     @asynccontextmanager
@@ -51,7 +63,31 @@ def create_app(
         database.close()
 
     app = FastAPI(title="Switchyard", version=__version__, lifespan=lifespan)
+    app.add_middleware(TrustedHostMiddleware, allowed_hosts=list(config.allowed_hosts))
     app.mount("/static", StaticFiles(directory=str(PACKAGE_DIR / "static")), name="static")
+
+    if admin_password is not None:
+
+        @app.middleware("http")
+        async def admin_auth(
+            request: Request,
+            call_next: Callable[[Request], Awaitable[Response]],
+        ) -> Response:
+            """Require HTTP Basic auth for the dashboard and operator APIs."""
+            path = request.url.path
+            if path == "/health" or path.startswith("/static/") or path.startswith("/webhooks/"):
+                return await call_next(request)
+            if not _basic_auth_ok(
+                request.headers.get("authorization", ""),
+                config.admin_username,
+                admin_password,
+            ):
+                return JSONResponse(
+                    {"detail": "authentication required"},
+                    status_code=401,
+                    headers={"WWW-Authenticate": 'Basic realm="Switchyard"'},
+                )
+            return await call_next(request)
 
     @app.get("/", response_class=HTMLResponse)
     def dashboard(request: Request) -> HTMLResponse:
@@ -229,6 +265,9 @@ def create_app(
                 status_code=403,
                 detail="replay requires the X-Requested-With: switchyard header",
             )
+        origin = request.headers.get("origin")
+        if origin and urlsplit(origin).netloc != request.headers.get("host", ""):
+            raise HTTPException(status_code=403, detail="replay requires a same-origin request")
         dead = database.dead_letter(dead_id)
         if dead is None:
             raise HTTPException(status_code=404, detail="dead letter not found")
@@ -242,6 +281,22 @@ def create_app(
 def _limit(value: int) -> int:
     """Clamp a dashboard page size so a query string cannot ask for everything."""
     return max(1, min(int(value), 200))
+
+
+def _basic_auth_ok(header: str, username: str, password: str) -> bool:
+    """Validate an HTTP Basic header in constant time."""
+    if not header.startswith("Basic "):
+        return False
+    try:
+        decoded = base64.b64decode(header[6:], validate=True).decode("utf-8")
+    except (ValueError, UnicodeDecodeError):
+        return False
+    supplied_user, separator, supplied_password = decoded.partition(":")
+    return (
+        separator == ":"
+        and hmac.compare_digest(supplied_user, username)
+        and hmac.compare_digest(supplied_password, password)
+    )
 
 
 async def _read_capped_body(request: Request, max_bytes: int) -> bytes:

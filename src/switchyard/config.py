@@ -140,6 +140,9 @@ class Config(BaseModel):
     poll_interval_seconds: float = Field(default=2.0, gt=0)
     backoff_seconds: float = Field(default=5.0, gt=0)
     max_body_bytes: int = Field(default=10 * 1024 * 1024, gt=0)
+    allowed_hosts: tuple[str, ...] = ("localhost", "127.0.0.1", "testserver")
+    admin_username: str = "admin"
+    admin_password_env: str | None = None
     routes: tuple[Route, ...] = ()
 
     @model_validator(mode="after")

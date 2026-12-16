@@ -39,8 +39,10 @@ shell. The individual commands are `uv run ruff format --check .`, `uv run ruff 
   older events without raw bytes fall back to the parsed payload.
 - Replay uses the stored destination and body; changing a route must not silently
   redirect old dead letters. Replay requires `X-Requested-With: switchyard`.
-- The dashboard has no built-in authentication. Keep it private and do not expose
-  credentials through `/ui/routes`.
+- The dashboard has no built-in authentication unless `admin_password_env` is configured.
+  `allowed_hosts` restricts `Host` (loopback and `testserver` by default), and replay
+  requires `X-Requested-With: switchyard` plus a same-origin `Origin` when present.
+  Never expose credentials through `/ui/routes`.
 - Do not commit secrets, tokens or production infrastructure values.
 
 ## Review and implementation protocol

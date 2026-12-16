@@ -182,6 +182,9 @@ Top-level options in the route file:
 | `poll_interval_seconds` | `2.0` | Worker sleep between due-delivery passes |
 | `backoff_seconds` | `5.0` | Base for capped exponential retry backoff |
 | `max_body_bytes` | `10485760` | Reject webhook bodies larger than this |
+| `allowed_hosts` | `localhost`, `127.0.0.1`, `testserver` | Accepted `Host` headers; add the public hostname when behind a proxy |
+| `admin_username` | `admin` | Username for optional HTTP Basic auth |
+| `admin_password_env` | unset | Environment variable that enables Basic auth for `/`, `/ui`, `/dlq` and `/events`; missing value fails startup |
 | `routes` | empty | The route list |
 
 Each route also accepts `headers` for destination authentication. Header values may use
@@ -289,8 +292,11 @@ Python 3.11 and 3.12.
   in `security.py` and a header name in the ingest route.
 - **Replay uses the stored route destination/body**, so changing a route does not move
   old dead letters to the new destination.
-- **The dashboard has no authentication.** Keep it on a private network or behind an
-  access proxy; it shows payload bodies and delivery history.
+- **The dashboard has no authentication unless configured.** It shows payload bodies and
+  delivery history. Set `admin_password_env` to require HTTP Basic auth on operator pages
+  and APIs, and keep `allowed_hosts` restricted to the names you actually serve. The
+  webhook and `/health` remain unauthenticated. Replay also requires
+  `X-Requested-With: switchyard` and rejects a cross-origin `Origin` header.
 
 ## Layout
 

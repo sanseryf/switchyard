@@ -17,6 +17,7 @@ def make_config(
     routes: list[Route] | None = None,
     backoff_seconds: float = 5.0,
     max_body_bytes: int = 10 * 1024 * 1024,
+    **overrides: Any,
 ) -> Config:
     return Config(
         database=tmp_path / "switchyard.db",
@@ -33,6 +34,7 @@ def make_config(
                 )
             ]
         ),
+        **overrides,
     )
 
 

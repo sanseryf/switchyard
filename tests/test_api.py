@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import base64
 import json
 from pathlib import Path
 
 import httpx
+import pytest
 from fastapi.testclient import TestClient
 
 from conftest import make_config, push_payload, sink_response, transport
@@ -25,8 +27,14 @@ def make_client(
     secret: str = SECRET,
     routes=None,
     max_body_bytes: int = 10 * 1024 * 1024,
+    **config_kwargs,
 ):
-    config = make_config(tmp_path, routes=routes, max_body_bytes=max_body_bytes)
+    config = make_config(
+        tmp_path,
+        routes=routes,
+        max_body_bytes=max_body_bytes,
+        **config_kwargs,
+    )
     store = Store(config.database)
     dispatcher = Dispatcher(config, store, transport=transport(handler), clock=lambda: 1000.0)
     return TestClient(create_app(config, store=store, dispatcher=dispatcher, secret=secret)), store
@@ -53,6 +61,40 @@ def post(
 def test_health(tmp_path: Path) -> None:
     client, _ = make_client(tmp_path, lambda request: sink_response())
     assert client.get("/health").json()["status"] == "ok"
+
+
+def test_unknown_host_is_rejected(tmp_path: Path) -> None:
+    client, _ = make_client(tmp_path, lambda request: sink_response())
+    assert client.get("/ui/stats", headers={"host": "evil.example"}).status_code == 400
+
+
+def test_configured_host_is_allowed(tmp_path: Path) -> None:
+    client, _ = make_client(
+        tmp_path,
+        lambda request: sink_response(),
+        allowed_hosts=("switchyard.test",),
+    )
+    assert client.get("/ui/stats", headers={"host": "switchyard.test"}).status_code == 200
+
+
+def test_admin_auth_protects_the_dashboard_and_operator_api(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("SWITCHYARD_DEMO_ADMIN", "correct horse")
+    client, _ = make_client(
+        tmp_path,
+        lambda request: sink_response(),
+        admin_password_env="SWITCHYARD_DEMO_ADMIN",
+    )
+    assert client.get("/health").status_code == 200
+    assert client.get("/").status_code == 401
+    assert client.get("/ui/stats").status_code == 401
+    credentials = base64.b64encode(b"admin:correct horse").decode()
+    assert client.get("/", headers={"Authorization": f"Basic {credentials}"}).status_code == 200
+
+
+def test_missing_admin_password_fails_closed(tmp_path: Path) -> None:
+    config = make_config(tmp_path, admin_password_env="SWITCHYARD_MISSING_ADMIN")
+    with pytest.raises(RuntimeError, match="SWITCHYARD_MISSING_ADMIN"):
+        create_app(config, secret=SECRET)
 
 
 def test_health_reports_a_closed_database(tmp_path: Path) -> None:
@@ -257,7 +299,7 @@ def test_dlq_404s(tmp_path: Path) -> None:
     )
 
 
-def test_replay_requires_the_same_origin_header(tmp_path: Path) -> None:
+def test_replay_requires_the_requested_with_header(tmp_path: Path) -> None:
     route = Route(
         id="push-sink",
         event="push",
@@ -273,6 +315,28 @@ def test_replay_requires_the_same_origin_header(tmp_path: Path) -> None:
     letters = client.get("/dlq").json()["dead_letters"]
     assert letters
     response = client.post(f"/dlq/{letters[0]['id']}/replay")
+    assert response.status_code == 403
+
+
+def test_replay_rejects_a_cross_origin_request(tmp_path: Path) -> None:
+    route = Route(
+        id="push-sink",
+        event="push",
+        destination="http://sink.test/hook",
+        retries=0,
+    )
+    client, _ = make_client(
+        tmp_path,
+        lambda request: httpx.Response(500),
+        routes=[route],
+    )
+    assert post(client, push_payload()).status_code == 202
+    letters = client.get("/dlq").json()["dead_letters"]
+    assert letters
+    response = client.post(
+        f"/dlq/{letters[0]['id']}/replay",
+        headers={"X-Requested-With": "switchyard", "Origin": "http://evil.test"},
+    )
     assert response.status_code == 403
 
 

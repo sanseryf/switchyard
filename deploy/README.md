@@ -42,6 +42,13 @@ With Nginx Proxy Manager (the reference stack) that is two proxy hosts or one ho
 an access list; with Tailscale, bind Switchyard to the tailnet interface and expose the
 webhook path through the tunnel only.
 
+Set `allowed_hosts` in the route file to the public hostname(s) the proxy forwards,
+for example `allowed_hosts: [hooks.example.com]`. The default allows loopback and
+`testserver` only, so a proxy deployment must name its host explicitly. For defence in
+depth, set `admin_password_env` to an environment variable from `switchyard.env` and
+give the dashboard/API credentials with HTTP Basic auth; `/webhooks/*` and `/health`
+stay unauthenticated.
+
 GitHub must reach `https://<host>/webhooks/github` over TLS, with content type
 `application/json` and the same secret as `GITHUB_WEBHOOK_SECRET`.
 
