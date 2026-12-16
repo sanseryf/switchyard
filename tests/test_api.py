@@ -59,8 +59,18 @@ def post(
 
 
 def test_health(tmp_path: Path) -> None:
+    client, store = make_client(tmp_path, lambda request: sink_response())
+    store.heartbeat(1000.0)
+    payload = client.get("/health").json()
+    assert payload["status"] == "ok"
+    assert payload["worker"]["stale"] is False
+
+
+def test_health_reports_a_stale_worker(tmp_path: Path) -> None:
     client, _ = make_client(tmp_path, lambda request: sink_response())
-    assert client.get("/health").json()["status"] == "ok"
+    response = client.get("/health")
+    assert response.status_code == 503
+    assert response.json()["worker"]["stale"] is True
 
 
 def test_unknown_host_is_rejected(tmp_path: Path) -> None:
@@ -79,11 +89,12 @@ def test_configured_host_is_allowed(tmp_path: Path) -> None:
 
 def test_admin_auth_protects_the_dashboard_and_operator_api(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.setenv("SWITCHYARD_DEMO_ADMIN", "correct horse")
-    client, _ = make_client(
+    client, store = make_client(
         tmp_path,
         lambda request: sink_response(),
         admin_password_env="SWITCHYARD_DEMO_ADMIN",
     )
+    store.heartbeat(1000.0)
     assert client.get("/health").status_code == 200
     assert client.get("/").status_code == 401
     assert client.get("/ui/stats").status_code == 401

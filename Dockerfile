@@ -13,8 +13,10 @@ COPY src ./src
 RUN uv sync --frozen --no-dev
 ENV PATH="/app/.venv/bin:$PATH"
 
-# Serve by default; mount the route file and pass GITHUB_WEBHOOK_SECRET.
-#   docker run --rm -p 8080:8080 -v "$PWD/routes.yaml:/config/routes.yaml" \
-#     -e GITHUB_WEBHOOK_SECRET=... switchyard serve --config /config/routes.yaml --host 0.0.0.0
+# Serve by default; mount a config directory containing the route file and its schema.
+#   docker run --rm -p 127.0.0.1:8080:8080 -v "$PWD/examples:/config" \
+#     -e GITHUB_WEBHOOK_SECRET=... switchyard serve --config /config/routes.yaml \
+#     --host 0.0.0.0 --port 8080
+EXPOSE 8080
 ENTRYPOINT ["switchyard"]
 CMD ["--help"]

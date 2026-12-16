@@ -25,14 +25,14 @@ regression. Current release: 0.7.0.
 | SW-009 | High | Assay validation received a re-serialized object, so duplicate keys/BOM/syntax findings were lost. | Events store `raw`; claims attach it; Assay validation posts to `/assay/batch` `texts` and falls back to parsed payload for old events. `tests/test_api.py`. |
 | SW-012 | High | Missing Host/Origin validation and authentication; DNS rebinding could expose payloads/replay. | `allowed_hosts` allowlist (loopback/testserver by default), optional HTTP Basic auth with fail-closed missing env, and same-origin replay check. `tests/test_api.py`. |
 | SW-014 | Medium | Reason/status filters could render the previous filter's rows; refresh dropped focus and the drawer lacked dialog semantics. | Dashboard and delivery request sequence numbers, focus restoration on DLQ rows, dialog role/aria-modal/label, inert page, Tab trap and live drawer status. `tests/test_ui.py`. |
+| SW-011 | Medium | No retention/archival or worker heartbeat; database grew without bound and `/health` stayed green when the worker stopped. | `prune` CLI with dry-run and optional dead-letter deletion; worker heartbeat; `/health` returns 503 for a missing/stale worker. `tests/test_store.py`, `tests/test_api.py`, `tests/test_cli.py`. |
+| SW-013 | Medium | Deployment docs needed an installable systemd path, schema placement, Docker port fix and volume layout. | Docker examples mount the config directory, use the configured database path and pass `--port 8080`; image exposes 8080; systemd and health docs updated. |
 
 ## Open
 
 | ID | Severity | Finding | Next step |
 | --- | --- | --- | --- |
 | SW-010 | Medium | Route removal/rename stranding; retired-route replay and route-set changes need an explicit contract. | Define snapshot/drain semantics; test route rename, removal, addition and replay. |
-| SW-011 | Medium | No retention/archival or worker heartbeat; database grows without bound and `/health` stays green when the worker stops. | Add prune/archive with safety checks, worker heartbeat, queue-age metrics and alerts. |
-| SW-013 | Medium | Deployment docs need an installable systemd path, schema placement, Docker port fix and volume layout. | Correct README/deploy runbooks; add container smoke. |
 | SW-015 | Medium | No operator event/delivery lookup, paging, explicit resend, or rejected-webhook diagnostics. | Add lookup/paging, resend action, rejection counters and readiness checks. |
 | SW-016 | Low | Replay has no durable resolution state and is not idempotent; Events "Routes" counts replay rows. | Persist replay history/status, idempotency, distinct route counts. |
 

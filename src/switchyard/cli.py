@@ -77,7 +77,9 @@ def worker(
             on_result=lambda row: typer.echo(json.dumps(row, sort_keys=True)),
         )
         while True:
+            store.heartbeat(time.time())
             counts = dispatcher.deliver_pending()
+            store.heartbeat(time.time())
             if any(counts.values()):
                 typer.echo(json.dumps(counts, sort_keys=True))
             if once:
@@ -119,6 +121,29 @@ def dlq(
             f"#{letter['id']}  {letter['reason']:<12} {letter['route_id']:<20} "
             f"{time.strftime('%Y-%m-%d %H:%M', time.localtime(letter['created_at']))}{suffix}"
         )
+
+
+@app.command()
+def prune(
+    config: Path = typer.Option(..., "--config", "-c", exists=True, dir_okay=False),
+    older_than_days: int = typer.Option(30, "--older-than-days", min=1),
+    include_dead_letters: bool = typer.Option(
+        False,
+        "--include-dead-letters",
+        help="Also delete dead letters (and their events) older than the cutoff.",
+    ),
+    dry_run: bool = typer.Option(False, "--dry-run", help="Report counts without deleting."),
+) -> None:
+    """Prune settled events older than a cutoff; pending and dead letters are kept."""
+    settings = _load(config)
+    cutoff = time.time() - older_than_days * 86400
+    with Store(settings.database) as store:
+        counts = store.prune(
+            older_than=cutoff,
+            include_dead_letters=include_dead_letters,
+            dry_run=dry_run,
+        )
+    typer.echo(json.dumps(counts, sort_keys=True))
 
 
 @app.command()

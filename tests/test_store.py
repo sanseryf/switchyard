@@ -250,4 +250,51 @@ def test_concurrent_startup_on_an_old_schema_is_serialized(tmp_path: Path) -> No
         }
         assert {"claimed_until", "claim_token"} <= columns
         version = reopened._connection.execute("PRAGMA user_version").fetchone()[0]
-        assert version == 5
+        assert version == 6
+
+
+def test_prune_keeps_pending_and_dead_history_by_default(tmp_path: Path) -> None:
+    with Store(tmp_path / "db.sqlite") as store:
+        old_delivered, _ = store.add_event("d-old-delivered", "push", {"a": 1})
+        delivery = store.add_delivery(
+            old_delivered, "r", "http://a.test/", "{}", {"a": 1}, now=10.0
+        )
+        store.mark_delivered(delivery)
+
+        old_dead, _ = store.add_event("d-old-dead", "push", {"a": 2})
+        dead_delivery = store.add_delivery(
+            old_dead, "r", "http://a.test/", "{}", {"a": 2}, now=10.0
+        )
+        row = store.delivery(dead_delivery)
+        assert row is not None
+        store.mark_dead(row, reason="delivery", error="down", now=10.0)
+
+        old_pending, _ = store.add_event("d-old-pending", "push", {"a": 3})
+        store.add_delivery(old_pending, "r", "http://a.test/", "{}", {"a": 3}, now=10.0)
+
+        recent, _ = store.add_event("d-recent", "push", {"a": 4})
+        recent_delivery = store.add_delivery(
+            recent, "r", "http://a.test/", "{}", {"a": 4}, now=200.0
+        )
+        store.mark_delivered(recent_delivery)
+        store._connection.execute(
+            "UPDATE events SET received_at = CASE WHEN delivery = 'd-recent' THEN 200 ELSE 10 END"
+        )
+        store._connection.commit()
+
+        preview = store.prune(older_than=100.0, dry_run=True)
+        assert preview == {"events": 1, "deliveries": 1, "dead_letters": 0}
+        assert store.event(old_delivered) is not None
+
+        removed = store.prune(older_than=100.0)
+        assert removed == {"events": 1, "deliveries": 1, "dead_letters": 0}
+        assert store.event(old_delivered) is None
+        assert store.event(old_dead) is not None
+        assert store.event(old_pending) is not None
+        assert store.event(recent) is not None
+
+        removed_with_dead = store.prune(older_than=100.0, include_dead_letters=True)
+        assert removed_with_dead == {"events": 1, "deliveries": 1, "dead_letters": 1}
+        assert store.event(old_dead) is None
+        assert store.event(old_pending) is not None
+        assert store.event(recent) is not None

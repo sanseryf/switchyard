@@ -102,13 +102,28 @@ def create_app(
         )
 
     @app.get("/health")
-    def health() -> dict[str, str]:
-        """Report process health and version, including a database check."""
+    def health() -> Any:
+        """Report process health, worker liveness and version."""
         try:
             database.ping()
+            beat = database.worker_heartbeat()
         except sqlite3.Error as exc:
             raise HTTPException(status_code=503, detail="database unavailable") from exc
-        return {"status": "ok", "version": __version__}
+        now = dispatch.now()
+        age = None if beat is None else max(0.0, now - beat)
+        stale = age is None or age > config.worker_stale_seconds
+        payload = {
+            "status": "degraded" if stale else "ok",
+            "version": __version__,
+            "worker": {
+                "stale": stale,
+                "last_seen": beat,
+                "age_seconds": round(age, 3) if age is not None else None,
+            },
+        }
+        if stale:
+            return JSONResponse(status_code=503, content=payload)
+        return payload
 
     @app.get("/ui/stats")
     def ui_stats() -> dict[str, Any]:

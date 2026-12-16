@@ -185,12 +185,14 @@ Top-level options in the route file:
 | `allowed_hosts` | `localhost`, `127.0.0.1`, `testserver` | Accepted `Host` headers; add the public hostname when behind a proxy |
 | `admin_username` | `admin` | Username for optional HTTP Basic auth |
 | `admin_password_env` | unset | Environment variable that enables Basic auth for `/`, `/ui`, `/dlq` and `/events`; missing value fails startup |
+| `worker_stale_seconds` | `30.0` | `/health` fails when the retry worker heartbeat is older than this |
 | `routes` | empty | The route list |
 
 Each route also accepts `headers` for destination authentication. Header values may use
 `${ENV}` placeholders; a missing variable, control character or non-ASCII value fails at
-startup. `GET /health` checks the schema and a short write lock, returning 503 when the
-database is unusable.
+startup. `GET /health` checks the schema, a short write lock and the retry worker
+heartbeat, returning 503 when the database is unusable or the worker is missing/stale.
+Run the worker alongside `serve`; a serving process alone cannot retry deliveries.
 
 Transform expressions must be dotted paths; malformed expressions, invalid destinations,
 invalid schemas and external schema references fail at startup. A route's `assay` block
@@ -204,7 +206,8 @@ The dispatcher makes the first attempt in a background task and retries from the
 are leased with an atomic claim before sending, so the serving process and the worker
 cannot claim the same attempt; a crashed claimant is retried after the lease expires.
 A delivery is dead after `retries + 1` attempts. Every attempt and error is persisted.
-The worker logs one JSON line per delivery outcome and an aggregate count.
+The worker logs one JSON line per delivery outcome and an aggregate count, and writes a
+heartbeat every loop. `/health` reports the heartbeat age and fails when it is stale.
 
 ### The Assay stage (M8)
 
@@ -239,6 +242,20 @@ form replay while the UI remains usable. Replay reuses the stored body and desti
 the payload is re-validated before it ships. Ingest and replay deliver due rows for the
 event; a row already waiting on backoff is not pulled forward.
 
+### Retention
+
+```bash
+uv run switchyard prune --config examples/routes.yaml --older-than-days 30 --dry-run
+uv run switchyard prune --config examples/routes.yaml --older-than-days 30
+uv run switchyard prune --config examples/routes.yaml --older-than-days 30 --include-dead-letters
+```
+
+Pruning deletes settled (`delivered`) events and their deliveries older than the cutoff.
+Pending deliveries and events with dead letters are kept by default. Use
+`--include-dead-letters` to remove old dead letters too, and always preview with
+`--dry-run` first. The database otherwise grows with webhook history; schedule the
+command after deciding your audit window.
+
 ## Deploying
 
 [`deploy/`](deploy/README.md) has systemd units for the service and the single worker,
@@ -247,13 +264,19 @@ retries, both share one SQLite file, `/dlq` and `/events` stay private while
 `/webhooks/github` is public behind TLS.
 
 ```bash
+mkdir -p state
 docker build -t switchyard .
 docker run --rm -p 127.0.0.1:8080:8080 \
-  -v "$PWD/examples/routes.yaml:/config/routes.yaml" \
-  -v "$PWD/examples/state:/state" \
+  -v "$PWD/examples:/config" \
+  -v "$PWD/state:/config/state" \
   -e GITHUB_WEBHOOK_SECRET=... \
-  switchyard serve --config /config/routes.yaml --host 0.0.0.0
+  switchyard serve --config /config/routes.yaml --host 0.0.0.0 --port 8080
 ```
+
+Mount the whole config directory, not just `routes.yaml`: relative schema paths
+resolve beside the route file, and the example database path is
+`state/switchyard.db` relative to `/config`. For a real deployment, set
+`database: /var/lib/switchyard/switchyard.db` and mount that directory.
 
 ## Design decisions
 

@@ -143,6 +143,7 @@ class Config(BaseModel):
     allowed_hosts: tuple[str, ...] = ("localhost", "127.0.0.1", "testserver")
     admin_username: str = "admin"
     admin_password_env: str | None = None
+    worker_stale_seconds: float = Field(default=30.0, gt=0)
     routes: tuple[Route, ...] = ()
 
     @model_validator(mode="after")

@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Any, TypeVar, cast
 from uuid import uuid4
 
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 6
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS events (
@@ -63,6 +63,10 @@ CREATE TABLE IF NOT EXISTS dead_letters (
     created_at REAL NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_dead_letters_reason ON dead_letters(reason, id);
+CREATE TABLE IF NOT EXISTS worker_heartbeats (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    updated_at REAL NOT NULL
+);
 """
 
 
@@ -214,6 +218,86 @@ class Store:
             if self._connection.in_transaction:
                 self._connection.rollback()
         return True
+
+    @_locked
+    def heartbeat(self, now: float) -> None:
+        """Record that a retry worker is alive."""
+        with self._connection:
+            self._connection.execute(
+                "INSERT INTO worker_heartbeats (id, updated_at) VALUES (1, ?) "
+                "ON CONFLICT(id) DO UPDATE SET updated_at = excluded.updated_at",
+                (now,),
+            )
+
+    @_locked
+    def worker_heartbeat(self) -> float | None:
+        """Return the last worker heartbeat, or ``None`` when none was recorded."""
+        row = self._connection.execute(
+            "SELECT updated_at FROM worker_heartbeats WHERE id = 1"
+        ).fetchone()
+        return float(row["updated_at"]) if row is not None else None
+
+    @_locked
+    def prune(
+        self,
+        *,
+        older_than: float,
+        include_dead_letters: bool = False,
+        dry_run: bool = False,
+    ) -> dict[str, int]:
+        """Delete settled events older than a cutoff, optionally including dead letters.
+
+        Pending deliveries and events with dead letters are retained unless
+        ``include_dead_letters`` is true. All deletes for a selected event happen in
+        one transaction, so a replayable event cannot be partially removed.
+        """
+        with self._connection:
+            rows = self._connection.execute(
+                "SELECT e.id FROM events e "
+                "WHERE e.received_at < ? "
+                "AND NOT EXISTS ("
+                "SELECT 1 FROM deliveries d WHERE d.event_id = e.id AND d.status = 'pending'"
+                ") "
+                "AND (? OR NOT EXISTS ("
+                "SELECT 1 FROM dead_letters dl WHERE dl.event_id = e.id"
+                "))",
+                (older_than, include_dead_letters),
+            ).fetchall()
+            event_ids = [int(row["id"]) for row in rows]
+            if not event_ids:
+                return {"events": 0, "deliveries": 0, "dead_letters": 0}
+            placeholders = ",".join("?" for _ in event_ids)
+            delivery_count = int(
+                self._connection.execute(
+                    f"SELECT COUNT(*) AS n FROM deliveries WHERE event_id IN ({placeholders})",
+                    event_ids,
+                ).fetchone()["n"]
+            )
+            dead_count = int(
+                self._connection.execute(
+                    f"SELECT COUNT(*) AS n FROM dead_letters WHERE event_id IN ({placeholders})",
+                    event_ids,
+                ).fetchone()["n"]
+            )
+            if not dry_run:
+                if include_dead_letters:
+                    self._connection.execute(
+                        f"DELETE FROM dead_letters WHERE event_id IN ({placeholders})",
+                        event_ids,
+                    )
+                self._connection.execute(
+                    f"DELETE FROM deliveries WHERE event_id IN ({placeholders})",
+                    event_ids,
+                )
+                self._connection.execute(
+                    f"DELETE FROM events WHERE id IN ({placeholders})",
+                    event_ids,
+                )
+        return {
+            "events": len(event_ids),
+            "deliveries": delivery_count,
+            "dead_letters": dead_count if include_dead_letters else 0,
+        }
 
     def __enter__(self) -> Store:
         """Return this store for use in a with statement."""

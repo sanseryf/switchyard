@@ -32,7 +32,11 @@ shell. The individual commands are `uv run ruff format --check .`, `uv run ruff 
   README limitation truthful.
 - Schema upgrades run under one write lock using `PRAGMA user_version`. New columns
   need an idempotent migration plus old-schema and concurrent-startup tests.
-- `/health` must be cheap. Do not put `PRAGMA quick_check` in the hot path.
+- `/health` must be cheap. It checks the schema, a short write lock and the retry worker
+  heartbeat; do not put `PRAGMA quick_check` in the hot path. A serving process alone is
+  not healthy without the worker.
+- Retention must keep pending deliveries and replayable dead letters unless the explicit
+  include-dead option is set; prune runs in one transaction per selected event.
 - Assay validation is fail-closed: only a well-formed Assay report with integer
   `errors`, `warnings` and a `groups` list can pass. Invalid 4xx responses are permanent.
 - New events store the raw signed body and validate through Assay's batch `texts` path;

@@ -44,6 +44,28 @@ def test_routes_are_listed(tmp_path: Path) -> None:
 def test_worker_once_with_nothing_due(tmp_path: Path) -> None:
     result = runner.invoke(app, ["worker", "--config", str(write_config(tmp_path)), "--once"])
     assert result.exit_code == 0
+    with Store(tmp_path / "state.db") as store:
+        assert store.worker_heartbeat() is not None
+
+
+def test_prune_preview_leaves_rows_in_place(tmp_path: Path) -> None:
+    config_path = write_config(tmp_path)
+    with Store(tmp_path / "state.db") as store:
+        event_id, _ = store.add_event("d-1", "push", {"a": 1})
+        delivery_id = store.add_delivery(
+            event_id, "push-sink", "http://sink.test/hook", "{}", {"a": 1}, now=1.0
+        )
+        store.mark_delivered(delivery_id)
+        store._connection.execute("UPDATE events SET received_at = 1")
+        store._connection.commit()
+    result = runner.invoke(
+        app,
+        ["prune", "--config", str(config_path), "--older-than-days", "30", "--dry-run"],
+    )
+    assert result.exit_code == 0
+    assert json.loads(result.output)["events"] == 1
+    with Store(tmp_path / "state.db") as store:
+        assert store.event(event_id) is not None
 
 
 def test_worker_once_drains_more_than_one_batch(tmp_path: Path) -> None:

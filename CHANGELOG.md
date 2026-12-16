@@ -15,6 +15,14 @@ All notable changes to Switchyard are recorded here. The format follows
 
 ### Added
 
+- `switchyard prune` removes settled events older than a cutoff, with `--dry-run` and
+  an explicit `--include-dead-letters` option. Pending deliveries and replayable dead
+  letters are retained by default.
+- The worker writes a heartbeat. `/health` reports its age and returns 503 when the
+  worker is missing or stale (`worker_stale_seconds`). A systemd deployment needs both
+  units, as documented.
+- Docker examples now mount the whole config directory, use the configured database
+  path and pass `--port 8080` explicitly; the image exposes 8080.
 - The dashboard and operator APIs support optional HTTP Basic auth via
   `admin_password_env`. `allowed_hosts` now restricts the `Host` header (loopback and
   `testserver` by default), and replay rejects a cross-origin `Origin` header. A missing

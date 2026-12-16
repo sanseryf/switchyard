@@ -57,28 +57,35 @@ GitHub must reach `https://<host>/webhooks/github` over TLS, with content type
 ```bash
 docker build -t switchyard .
 docker run --rm -p 127.0.0.1:8080:8080 \
-  -v "$PWD/routes.yaml:/config/routes.yaml" \
-  -v "$PWD/state:/state" \
+  -v /etc/switchyard:/config:ro \
+  -v /var/lib/switchyard:/var/lib/switchyard \
   -e GITHUB_WEBHOOK_SECRET=... \
-  switchyard serve --config /config/routes.yaml --host 0.0.0.0
+  switchyard serve --config /config/routes.yaml --host 0.0.0.0 --port 8080
 ```
 
+The route file must be `/config/routes.yaml` and must point `database:` at
+`/var/lib/switchyard/switchyard.db`; relative schema paths resolve from `/config`.
+Mount the whole config directory, not just the YAML file.
 Run a second container with `switchyard worker --config /config/routes.yaml`.
-Both must share the same `/state` volume, and only one worker may run.
+Both must share the same `/var/lib/switchyard` volume and the same route file, and
+only one worker may run.
 
 ## Backup
 
 The database is the state. A nightly `sqlite3 switchyard.db ".backup backup.db"` (or
 `cp` while the services are stopped) is enough; dead letters are the part you cannot
-reconstruct. Old delivery attempts are retained too: the database grows with webhook
-history, so schedule a retention/archival job once volume is known. The API and worker
-must run with the same route file and the same database path.
+reconstruct. Old delivered history is pruned with
+`switchyard prune --config /etc/switchyard/routes.yaml --older-than-days 30`; preview
+with `--dry-run` first. Add `--include-dead-letters` only when your audit window allows
+removing replayable failures. The API and worker must run with the same route file and
+the same database path.
 
 ## Health
 
-`GET /health` checks that the SQLite schema exists and can take a write lock. It returns
-503 when the database is missing, read-only or locked; run a full `PRAGMA quick_check`
-from an explicit maintenance action instead of every probe. The worker logs one JSON
-object per delivery outcome (`delivery_id`, `event_id`, `route_id`, `result`) and an
-aggregate count line, so `journalctl -u
+`GET /health` checks that the SQLite schema exists, can take a write lock and has a
+recent worker heartbeat. It returns 503 when the database is missing, read-only or
+locked, or when the retry worker is missing/stale. Run the worker unit alongside the
+service; run a full `PRAGMA quick_check` from an explicit maintenance action instead of
+every probe. The worker logs one JSON object per delivery outcome (`delivery_id`,
+`event_id`, `route_id`, `result`) and an aggregate count line, so `journalctl -u
 switchyard-worker` is the retry history.
