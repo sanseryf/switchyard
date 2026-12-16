@@ -16,10 +16,12 @@ def make_config(
     *,
     routes: list[Route] | None = None,
     backoff_seconds: float = 5.0,
+    max_body_bytes: int = 10 * 1024 * 1024,
 ) -> Config:
     return Config(
         database=tmp_path / "switchyard.db",
         backoff_seconds=backoff_seconds,
+        max_body_bytes=max_body_bytes,
         routes=tuple(
             routes
             if routes is not None

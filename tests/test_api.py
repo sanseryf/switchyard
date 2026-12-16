@@ -18,8 +18,15 @@ from switchyard.store import Store
 SECRET = "s3cret"
 
 
-def make_client(tmp_path: Path, handler, *, secret: str = SECRET, routes=None):
-    config = make_config(tmp_path, routes=routes)
+def make_client(
+    tmp_path: Path,
+    handler,
+    *,
+    secret: str = SECRET,
+    routes=None,
+    max_body_bytes: int = 10 * 1024 * 1024,
+):
+    config = make_config(tmp_path, routes=routes, max_body_bytes=max_body_bytes)
     store = Store(config.database)
     dispatcher = Dispatcher(config, store, transport=transport(handler), clock=lambda: 1000.0)
     return TestClient(create_app(config, store=store, dispatcher=dispatcher, secret=secret)), store
@@ -46,6 +53,26 @@ def post(
 def test_health(tmp_path: Path) -> None:
     client, _ = make_client(tmp_path, lambda request: sink_response())
     assert client.get("/health").json()["status"] == "ok"
+
+
+def test_routing_failure_does_not_store_the_event(tmp_path: Path) -> None:
+    route = Route(
+        id="broken",
+        event="push",
+        destination="http://sink.test/hook",
+        transform={"repo": "payload.repository.missing"},
+    )
+    client, store = make_client(tmp_path, lambda request: sink_response(), routes=[route])
+    response = post(client, push_payload(), delivery="route-fail")
+    assert response.status_code == 500
+    assert store.find_event("route-fail") is None
+
+
+def test_webhook_body_limit_is_a_413(tmp_path: Path) -> None:
+    client, store = make_client(tmp_path, lambda request: sink_response(), max_body_bytes=10)
+    response = post(client, push_payload(), delivery="too-big")
+    assert response.status_code == 413
+    assert store.find_event("too-big") is None
 
 
 def test_valid_delivery_is_accepted_and_sent(tmp_path: Path) -> None:
@@ -149,6 +176,23 @@ def test_event_is_readable_after_ingest(tmp_path: Path) -> None:
     event = client.get(f"/events/{event_id}").json()
     assert event["event"] == "push"
     assert event["payload"]["repository"]["full_name"] == "sanseryf/assay"
+
+
+def test_dead_letters_can_be_filtered_by_reason(tmp_path: Path) -> None:
+    client, store = make_client(tmp_path, lambda request: sink_response())
+    event_id, _ = store.add_event("d-1", "push", {"a": 1})
+    delivery_id = store.add_delivery(
+        event_id, "push-sink", "http://sink.test/hook", "{}", {"a": 1}, now=1.0
+    )
+    delivery = store.delivery(delivery_id)
+    assert delivery is not None
+    store.mark_dead(delivery, reason="validation", error="bad", now=1.0)
+
+    validation = client.get("/dlq?reason=validation").json()["dead_letters"]
+    delivery_rows = client.get("/dlq?reason=delivery").json()["dead_letters"]
+    assert len(validation) == 1
+    assert delivery_rows == []
+    assert len(client.get("/dlq?limit=0").json()["dead_letters"]) == 1
 
 
 def test_validation_failure_lands_in_the_dlq_with_the_report(tmp_path: Path) -> None:

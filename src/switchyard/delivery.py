@@ -29,6 +29,8 @@ Counts = dict[str, int]
 
 
 class Dispatcher:
+    """Deliver pending rows, validate with Assay, retry and dead-letter."""
+
     def __init__(
         self,
         config: Config,
@@ -38,6 +40,7 @@ class Dispatcher:
         transport: httpx.BaseTransport | None = None,
         clock: Callable[[], float] = time.time,
     ) -> None:
+        """Create a dispatcher with HTTP clients, validator and clock."""
         self.config = config
         self.store = store
         self.validator = validator or AssayValidator(transport=transport)
@@ -47,20 +50,31 @@ class Dispatcher:
     # ------------------------------------------------------------------ public
 
     def deliver_pending(self, limit: int = 50) -> Counts:
+        """Attempt every due delivery, up to limit, and count the outcomes."""
         counts: Counter[str] = Counter()
         for delivery in self.store.due_deliveries(self._clock(), limit):
             counts[self._deliver(delivery)] += 1
         return dict(counts)
 
     def deliver_event(self, event_id: int) -> Counts:
+        """Deliver only the due pending rows for an event.
+
+        Called by the ingest background task and by replay. A row waiting on backoff
+        must not be pulled forward just because another route for the same event was
+        accepted or replayed.
+        """
         counts: Counter[str] = Counter()
+        now = self._clock()
         for delivery in self.store.pending_for_event(event_id):
+            if int(delivery["attempts"]) > 0 and float(delivery["next_attempt_at"]) > now:
+                continue
             counts[self._deliver(delivery)] += 1
         return dict(counts)
 
     # ------------------------------------------------------------------ internals
 
     def _deliver(self, delivery: dict[str, Any]) -> str:
+        """Validate, deliver and classify one delivery."""
         route = self._route(delivery["route_id"])
         if route is None:
             self._dead(delivery, "route", "route is no longer configured")
@@ -108,6 +122,7 @@ class Dispatcher:
         *,
         reason: str,
     ) -> str:
+        """Increment attempts and either reschedule or dead-letter."""
         attempts = int(delivery["attempts"]) + 1
         if attempts > route.retries:
             self._dead(delivery, reason, error)
@@ -129,9 +144,11 @@ class Dispatcher:
         *,
         report: dict[str, Any] | None = None,
     ) -> None:
+        """Write a dead letter with its reason and report."""
         self.store.mark_dead(delivery, reason=reason, error=error, report=report, now=self._clock())
 
     def _route(self, route_id: str) -> Route | None:
+        """Return the current route for a delivery's route_id."""
         return next((route for route in self.config.routes if route.id == route_id), None)
 
 

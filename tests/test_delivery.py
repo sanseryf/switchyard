@@ -135,3 +135,28 @@ def test_assay_outage_is_retried_then_dead_lettered(tmp_path: Path, clock) -> No
     assert dispatcher.deliver_pending() == {"dead": 1}
     dead = store.dead_letters()[0]
     assert dead["reason"] == "assay-error"
+
+
+def test_deliver_event_does_not_pull_forward_a_backoff_row(tmp_path: Path, clock) -> None:
+    calls = {"n": 0}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls["n"] += 1
+        return sink_response()
+
+    cfg, store, dispatcher = build(tmp_path, handler, clock)
+    event_id, _ = queue(store, cfg)
+    route = cfg.routes[0]
+    payload = push_payload()
+    future = store.add_delivery(
+        event_id,
+        route.id,
+        route.destination,
+        build_body(route, "push", "d-1", payload),
+        payload,
+        now=clock() + 100,
+    )
+    store.reschedule(future, attempts=1, next_attempt_at=clock() + 100, error="later")
+    assert dispatcher.deliver_event(event_id) == {"delivered": 1}
+    assert calls["n"] == 1
+    assert len(store.pending_for_event(event_id)) == 1

@@ -22,6 +22,7 @@ app = typer.Typer(
 
 
 def _load(path: Path) -> Config:
+    """Load the route file, exiting 3 on ConfigError."""
     try:
         return load_config(path)
     except ConfigError as exc:
@@ -29,11 +30,13 @@ def _load(path: Path) -> Config:
 
 
 def _fail(message: str) -> NoReturn:
+    """Print an error and exit 3."""
     typer.secho(f"switchyard: {message}", fg="red", err=True)
     raise typer.Exit(3)
 
 
 def _version_callback(value: bool) -> None:
+    """Print the version and exit when --version is set."""
     if value:
         typer.echo(f"switchyard {__version__}")
         raise typer.Exit()
@@ -82,11 +85,16 @@ def worker(
 def dlq(
     config: Path = typer.Option(..., "--config", "-c", exists=True, dir_okay=False),
     limit: int = typer.Option(20, min=1, max=500),
+    reason: str | None = typer.Option(None, "--reason", help="Only show this dead-letter reason."),
+    as_json: bool = typer.Option(False, "--json", help="Print the rows as JSON."),
 ) -> None:
     """List dead letters; the report column says why a payload never shipped."""
     settings = _load(config)
     with Store(settings.database) as store:
-        letters = store.dead_letters(limit)
+        letters = store.dead_letters(limit, reason)
+    if as_json:
+        typer.echo(json.dumps(letters, indent=2, ensure_ascii=False))
+        return
     if not letters:
         typer.echo("no dead letters")
         return
@@ -94,7 +102,12 @@ def dlq(
         report = letter["report"] or {}
         groups = len(report.get("groups", []))
         errors = report.get("errors", 0)
-        suffix = f" · assay: {groups} groups, {errors} errors" if report else ""
+        suffix = (
+            f" · assay: {groups} group{'' if groups == 1 else 's'}, "
+            f"{errors} error{'' if errors == 1 else 's'}"
+            if report
+            else ""
+        )
         typer.echo(
             f"#{letter['id']}  {letter['reason']:<12} {letter['route_id']:<20} "
             f"{time.strftime('%Y-%m-%d %H:%M', time.localtime(letter['created_at']))}{suffix}"
@@ -119,6 +132,30 @@ def replay(
 
 
 @app.command()
+def events(
+    config: Path = typer.Option(..., "--config", "-c", exists=True, dir_okay=False),
+    limit: int = typer.Option(20, min=1, max=500),
+    as_json: bool = typer.Option(False, "--json", help="Print the rows as JSON."),
+) -> None:
+    """List recent events with their delivery counts."""
+    settings = _load(config)
+    with Store(settings.database) as store:
+        rows = store.recent_events(limit)
+    if as_json:
+        typer.echo(json.dumps(rows, indent=2, ensure_ascii=False))
+        return
+    if not rows:
+        typer.echo("no events")
+        return
+    for row in rows:
+        typer.echo(
+            f"#{row['id']}  {row['event']:<16} {row['delivery']:<24} "
+            f"routes={row['routes']} delivered={row['delivered']} "
+            f"pending={row['pending']} dead={row['dead']}"
+        )
+
+
+@app.command()
 def routes(
     config: Path = typer.Option(..., "--config", "-c", exists=True, dir_okay=False),
 ) -> None:
@@ -132,6 +169,7 @@ def routes(
 
 
 def main() -> None:
+    """Console-script entry point."""
     app(prog_name="switchyard")
 
 

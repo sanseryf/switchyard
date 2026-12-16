@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Switchyard</title>
 <meta name="description" content="Webhook routing, delivery and dead letters.">
+<link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
 <meta name="theme-color" content="#030705" id="theme-color">
 <script>
 (function () {
@@ -128,7 +129,19 @@
         <p class="panel-eyebrow">Exceptions</p>
         <h2 id="dlq-heading">Dead letters</h2>
       </div>
-      <span class="subtle">click a row for the report</span>
+      <div class="head-tools">
+        <label class="filter">
+          <span>Reason</span>
+          <select id="dlq-reason">
+            <option value="">all</option>
+            <option value="validation">validation</option>
+            <option value="delivery">delivery</option>
+            <option value="assay-error">assay-error</option>
+            <option value="route">route</option>
+          </select>
+        </label>
+        <span class="subtle">click a row for the report</span>
+      </div>
     </div>
     <div class="table-wrap">
       <table>

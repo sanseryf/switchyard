@@ -54,6 +54,7 @@ def test_dashboard_shell(ui) -> None:
     assert "Switchyard" in page
     assert 'id="stat-events"' in page
     assert 'id="dlq-body"' in page
+    assert 'id="dlq-reason"' in page
     assert 'id="theme-toggle"' in page
     assert 'name="theme-color"' in page
     assert "/static/app.js" in page
@@ -70,6 +71,8 @@ def test_static_assets(ui) -> None:
     font = client.get("/static/fonts/inter-latin.woff2")
     assert font.status_code == 200
     assert font.content[:4] == b"wOF2"
+    favicon = client.get("/static/favicon.svg")
+    assert favicon.status_code == 200
 
 
 def test_stats_endpoint(ui) -> None:

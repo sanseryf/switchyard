@@ -10,6 +10,7 @@ const ui = {
   eventsBody: document.getElementById("events-body"),
   deliveriesBody: document.getElementById("deliveries-body"),
   dlqBody: document.getElementById("dlq-body"),
+  dlqReason: document.getElementById("dlq-reason"),
   deliveryStatus: document.getElementById("delivery-status"),
   drawer: document.getElementById("drawer"),
   drawerTitle: document.getElementById("drawer-title"),
@@ -239,7 +240,7 @@ async function loadAll() {
       getJSON("/ui/stats"),
       getJSON("/ui/routes"),
       getJSON("/ui/events"),
-      getJSON("/dlq?limit=50")
+      getJSON("/dlq?limit=50" + (ui.dlqReason.value ? "&reason=" + encodeURIComponent(ui.dlqReason.value) : ""))
     ]);
     renderStats(stats);
     renderRoutes(routes.routes);
@@ -392,6 +393,10 @@ ui.auto.addEventListener("change", () => {
 
 ui.deliveryStatus.addEventListener("change", () => {
   loadDeliveries().catch((error) => showBanner("Could not load deliveries: " + error.message));
+});
+
+ui.dlqReason.addEventListener("change", () => {
+  loadAll();
 });
 
 ui.drawerClose.addEventListener("click", closeDrawer);

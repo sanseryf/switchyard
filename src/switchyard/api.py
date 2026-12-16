@@ -21,7 +21,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
 from . import __version__
-from .config import Config
+from .config import Config, Route
 from .delivery import Dispatcher
 from .routing import RoutingError, build_body, matching_routes
 from .security import verify_signature
@@ -38,6 +38,7 @@ def create_app(
     dispatcher: Dispatcher | None = None,
     secret: str | None = None,
 ) -> FastAPI:
+    """Build the FastAPI app for ingest, dashboard, DLQ and replay."""
     database = store or Store(config.database)
     dispatch = dispatcher or Dispatcher(config, database)
     webhook_secret = secret if secret is not None else os.environ.get(config.secret_env, "")
@@ -45,6 +46,7 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        """Close the store when the app shuts down."""
         yield
         database.close()
 
@@ -53,6 +55,7 @@ def create_app(
 
     @app.get("/", response_class=HTMLResponse)
     def dashboard(request: Request) -> HTMLResponse:
+        """Serve the delivery and dead-letter dashboard."""
         return templates.TemplateResponse(
             request,
             "dashboard.html",
@@ -64,24 +67,29 @@ def create_app(
 
     @app.get("/health")
     def health() -> dict[str, str]:
+        """Report process health and version."""
         return {"status": "ok", "version": __version__}
 
     @app.get("/ui/stats")
     def ui_stats() -> dict[str, Any]:
+        """Return dashboard totals."""
         return database.stats()
 
     @app.get("/ui/events")
     def ui_events(limit: int = 25) -> dict[str, Any]:
+        """Return recent events with delivery counts."""
         return {"events": database.recent_events(_limit(limit))}
 
     @app.get("/ui/deliveries")
     def ui_deliveries(limit: int = 25, status: str | None = None) -> dict[str, Any]:
+        """Return recent deliveries, optionally filtered by status."""
         if status is not None and status not in DELIVERY_STATUSES:
             raise HTTPException(status_code=400, detail="unknown delivery status")
         return {"deliveries": database.recent_deliveries(_limit(limit), status)}
 
     @app.get("/ui/routes")
     def ui_routes() -> dict[str, Any]:
+        """Return the loaded routes without secret values."""
         return {
             "routes": [
                 {
@@ -98,12 +106,27 @@ def create_app(
 
     @app.post("/webhooks/github", status_code=202)
     async def github_webhook(request: Request, background: BackgroundTasks) -> JSONResponse:
+        """Verify, dedupe, route and persist a GitHub webhook."""
         if not webhook_secret:
             raise HTTPException(
                 status_code=503,
                 detail=f"webhook secret is not configured (set {config.secret_env})",
             )
+        declared = request.headers.get("content-length")
+        if declared is not None:
+            try:
+                if int(declared) > config.max_body_bytes:
+                    raise HTTPException(
+                        status_code=413,
+                        detail=f"body exceeds {config.max_body_bytes:,} bytes",
+                    )
+            except ValueError:
+                pass
         body = await request.body()
+        if len(body) > config.max_body_bytes:
+            raise HTTPException(
+                status_code=413, detail=f"body exceeds {config.max_body_bytes:,} bytes"
+            )
         signature = request.headers.get("X-Hub-Signature-256")
         if not verify_signature(webhook_secret, body, signature):
             raise HTTPException(status_code=401, detail="invalid signature")
@@ -117,20 +140,27 @@ def create_app(
         if not isinstance(payload, dict):
             raise HTTPException(status_code=400, detail="payload must be a JSON object")
 
-        event = request.headers.get("X-GitHub-Event", "unknown")
-        event_id, duplicate = database.add_event(delivery, event, payload)
-        if duplicate:
-            return JSONResponse(
-                status_code=200,
-                content={"duplicate": True, "event_id": event_id, "deliveries": 0},
-            )
+        existing = database.find_event(delivery)
+        if existing is not None:
+            return _duplicate_response(existing)
 
+        event = request.headers.get("X-GitHub-Event", "unknown")
         routes = matching_routes(config, event, payload)
+        prepared: list[tuple[Route, str]] = []
         for route in routes:
             try:
                 body_text = build_body(route, event, delivery, payload)
             except RoutingError as exc:
+                # Do not persist the event: GitHub's retry should not be swallowed
+                # as a duplicate while the route is still broken.
                 raise HTTPException(status_code=500, detail=str(exc)) from exc
+            prepared.append((route, body_text))
+
+        event_id, duplicate = database.add_event(delivery, event, payload)
+        if duplicate:
+            return _duplicate_response(event_id)
+
+        for route, body_text in prepared:
             database.add_delivery(
                 event_id,
                 route.id,
@@ -139,15 +169,16 @@ def create_app(
                 payload,
                 now=time.time(),
             )
-        if routes:
+        if prepared:
             background.add_task(dispatch.deliver_event, event_id)
         return JSONResponse(
             status_code=202,
-            content={"duplicate": False, "event_id": event_id, "deliveries": len(routes)},
+            content={"duplicate": False, "event_id": event_id, "deliveries": len(prepared)},
         )
 
     @app.get("/events/{event_id}")
     def show_event(event_id: int) -> dict[str, Any]:
+        """Return one event with its payload decoded."""
         event = database.event(event_id)
         if event is None:
             raise HTTPException(status_code=404, detail="event not found")
@@ -155,11 +186,13 @@ def create_app(
         return event
 
     @app.get("/dlq")
-    def list_dead_letters(limit: int = 50) -> dict[str, Any]:
-        return {"dead_letters": database.dead_letters(limit)}
+    def list_dead_letters(limit: int = 50, reason: str | None = None) -> dict[str, Any]:
+        """Return dead letters, optionally filtered by reason."""
+        return {"dead_letters": database.dead_letters(_limit(limit), reason)}
 
     @app.get("/dlq/{dead_id}")
     def show_dead_letter(dead_id: int) -> dict[str, Any]:
+        """Return one dead letter with its parsed report."""
         dead = database.dead_letter(dead_id)
         if dead is None:
             raise HTTPException(status_code=404, detail="dead letter not found")
@@ -167,6 +200,7 @@ def create_app(
 
     @app.post("/dlq/{dead_id}/replay", status_code=202)
     def replay(dead_id: int, background: BackgroundTasks) -> dict[str, Any]:
+        """Queue a dead letter again and attempt delivery."""
         dead = database.dead_letter(dead_id)
         if dead is None:
             raise HTTPException(status_code=404, detail="dead letter not found")
@@ -180,3 +214,11 @@ def create_app(
 def _limit(value: int) -> int:
     """Clamp a dashboard page size so a query string cannot ask for everything."""
     return max(1, min(int(value), 200))
+
+
+def _duplicate_response(event_id: int) -> JSONResponse:
+    """The idempotent answer GitHub expects when a delivery id is replayed."""
+    return JSONResponse(
+        status_code=200,
+        content={"duplicate": True, "event_id": event_id, "deliveries": 0},
+    )

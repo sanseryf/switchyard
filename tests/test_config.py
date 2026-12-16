@@ -144,3 +144,55 @@ def test_inline_schema_is_kept(tmp_path: Path) -> None:
     )
     assert config.routes[0].assay is not None
     assert config.routes[0].assay.schema_ == {"type": "object"}
+
+
+def test_empty_inline_schema_is_rejected(tmp_path: Path) -> None:
+    with pytest.raises(ConfigError, match="must not be empty"):
+        load_config(
+            write(
+                tmp_path,
+                """
+                routes:
+                  - id: r
+                    destination: http://a.test/
+                    assay:
+                      url: http://assay.test/assay
+                      schema: {}
+                """,
+            )
+        )
+
+
+def test_schema_and_schema_path_together_are_rejected(tmp_path: Path) -> None:
+    (tmp_path / "schema.json").write_text('{"type": "object"}', encoding="utf-8")
+    with pytest.raises(ConfigError, match="not both"):
+        load_config(
+            write(
+                tmp_path,
+                """
+                routes:
+                  - id: r
+                    destination: http://a.test/
+                    assay:
+                      url: http://assay.test/assay
+                      schema: {type: object}
+                      schema_path: schema.json
+                """,
+            )
+        )
+
+
+def test_transform_expressions_are_checked_at_load(tmp_path: Path) -> None:
+    with pytest.raises(ConfigError, match="dotted path"):
+        load_config(
+            write(
+                tmp_path,
+                """
+                routes:
+                  - id: r
+                    destination: http://a.test/
+                    transform:
+                      repo: payload..full_name
+                """,
+            )
+        )

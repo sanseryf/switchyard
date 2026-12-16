@@ -12,7 +12,14 @@ from pathlib import Path
 from typing import Any, Literal
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    ValidationError,
+    field_validator,
+    model_validator,
+)
 
 
 class ConfigError(Exception):
@@ -30,8 +37,25 @@ class AssayStage(BaseModel):
     fail_on: Literal["error", "warning"] = "error"
     timeout_seconds: float = Field(default=10.0, gt=0)
 
+    @field_validator("schema_")
+    @classmethod
+    def _schema_is_not_empty(cls, value: dict[str, Any] | None) -> dict[str, Any] | None:
+        """An empty schema is a configuration mistake, not a wildcard."""
+        if value is not None and not value:
+            raise ValueError("assay schema must not be empty")
+        return value
+
+    @model_validator(mode="after")
+    def _one_schema_source(self) -> AssayStage:
+        """Reject ``schema`` and ``schema_path`` together so the source is unambiguous."""
+        if self.schema_ is not None and self.schema_path is not None:
+            raise ValueError("assay needs either 'schema' or 'schema_path', not both")
+        return self
+
 
 class Route(BaseModel):
+    """One event route: match, optionally transform, validate and deliver."""
+
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     id: str = Field(min_length=1)
@@ -43,23 +67,45 @@ class Route(BaseModel):
     retries: int = Field(default=3, ge=0, le=10)
     timeout_seconds: float = Field(default=10.0, gt=0)
 
+    @field_validator("transform")
+    @classmethod
+    def _valid_transform(cls, value: dict[str, str] | None) -> dict[str, str] | None:
+        """Reject empty keys or expressions that cannot be dotted paths."""
+        if value is None:
+            return value
+        for key, expression in value.items():
+            if not key.strip():
+                raise ValueError("transform keys must not be empty")
+            parts = expression.split(".")
+            if not expression or any(not part for part in parts):
+                raise ValueError(
+                    f"transform expression {expression!r} must be a dotted path such as "
+                    "payload.repository.full_name"
+                )
+        return value
+
     def matches(self, event: str, payload: dict[str, Any]) -> bool:
+        """True when the event name and optional action match this route."""
         if self.event not in {"*", event}:
             return False
         return self.action is None or str(payload.get("action", "")) == self.action
 
 
 class Config(BaseModel):
+    """Validated route file: database, backoff, limits and routes."""
+
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     database: Path = Path("switchyard.db")
     secret_env: str = "GITHUB_WEBHOOK_SECRET"
     poll_interval_seconds: float = Field(default=2.0, gt=0)
     backoff_seconds: float = Field(default=5.0, gt=0)
+    max_body_bytes: int = Field(default=10 * 1024 * 1024, gt=0)
     routes: tuple[Route, ...] = ()
 
     @model_validator(mode="after")
     def _unique_ids(self) -> Config:
+        """Reject duplicate route ids."""
         ids = [route.id for route in self.routes]
         duplicates = sorted({item for item in ids if ids.count(item) > 1})
         if duplicates:
@@ -101,6 +147,7 @@ def load_config(path: Path) -> Config:
 
 
 def _resolve_schema(route: Route, config_path: Path) -> Route:
+    """Read schema_path and store the schema on the route."""
     stage = route.assay
     assert stage is not None
     if stage.schema_ is not None:
