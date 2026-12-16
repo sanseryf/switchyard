@@ -6,7 +6,7 @@
 > routing, retries with backoff, and a dead-letter queue where every entry carries
 > the grouped validation report that stopped it.
 
-**Status: v0.5.0.** Milestones M1–M3 are built: signed GitHub ingest, routing,
+**Status: v0.6.0.** Milestones M1–M3 are built: signed GitHub ingest, routing,
 reliable delivery and the DLQ. The Assay validation stage (M8 in the Assay
 architecture) is wired through the HTTP API: a payload Assay rejects is dead-lettered
 with its report attached, so the queue answers *why* instead of *what*. The dashboard
@@ -34,10 +34,12 @@ the payload and rejects it later, and the sender has no idea which field was wro
 
 Switchyard makes three promises:
 
-1. **Nothing is delivered twice.** The GitHub delivery id is a unique key, so a retried
-   or replayed webhook does not create a second event.
-2. **Nothing is lost.** Every accepted event and every delivery attempt is in SQLite;
-   exhausted retries become dead letters, not silence.
+1. **A webhook is accepted once.** The GitHub delivery id is a unique key, so a retried
+   or replayed webhook does not create a second event. Delivery to the destination is
+   at-least-once; use the stable `delivery` id to dedupe there.
+2. **Nothing accepted is lost.** The event and all route deliveries commit in one
+   transaction; every delivery attempt is in SQLite, and exhausted retries become dead
+   letters, not silence.
 3. **Every dead letter explains itself.** When Assay rejects a payload, its grouped
    report (root causes, paths, hints, samples) is stored with the dead letter and
    returned by the API and the CLI.
@@ -174,17 +176,23 @@ Top-level options in the route file:
 | `routes` | empty | The route list |
 
 Each route also accepts `headers` for destination authentication. Header values may use
-`${ENV}` placeholders; a missing variable fails at startup. `GET /health` verifies the
-SQLite connection as well as the process.
+`${ENV}` placeholders; a missing variable, control character or non-ASCII value fails at
+startup. `GET /health` checks the schema, a write lock and SQLite `quick_check`, returning
+503 when the database is unusable.
 
-Transform expressions must be dotted paths; malformed expressions and empty schemas fail
-at startup. A route's `assay` block accepts either `schema` or `schema_path`, not both.
+Transform expressions must be dotted paths; malformed expressions, invalid destinations,
+invalid schemas and external schema references fail at startup. A route's `assay` block
+accepts either `schema` or `schema_path`, not both. The schema must be self-contained
+because Assay's HTTP API deliberately does not resolve external refs.
 
 ### Delivery
 
 The dispatcher makes the first attempt in a background task and retries from the worker
-(`switchyard worker`, or `--once` from cron) with capped exponential backoff. A delivery
-is dead after `retries + 1` attempts. Every attempt and error is persisted.
+(`switchyard worker`, or `--once` from cron) with capped exponential backoff. Deliveries
+are leased with an atomic claim before sending, so the serving process and the worker
+cannot claim the same attempt; a crashed claimant is retried after the lease expires.
+A delivery is dead after `retries + 1` attempts. Every attempt and error is persisted.
+The worker logs one JSON line per delivery outcome and an aggregate count.
 
 ### The Assay stage (M8)
 
@@ -210,9 +218,11 @@ uv run switchyard events --config examples/routes.yaml --limit 20
 uv run switchyard replay 1 --config examples/routes.yaml   # queue and attempt again
 ```
 
-`POST /dlq/{id}/replay` does the same over HTTP. Replay reuses the stored body and
-destination; the payload is re-validated before it ships. Ingest and replay deliver due
-rows for the event; a row already waiting on backoff is not pulled forward.
+`POST /dlq/{id}/replay` does the same over HTTP. It requires the
+`X-Requested-With: switchyard` header, which the dashboard sends; this blocks cross-site
+form replay while the UI remains usable. Replay reuses the stored body and destination;
+the payload is re-validated before it ships. Ingest and replay deliver due rows for the
+event; a row already waiting on backoff is not pulled forward.
 
 ## Deploying
 
@@ -259,8 +269,9 @@ Python 3.11 and 3.12.
 
 - **At-least-once delivery.** A destination must dedupe on `delivery` if it matters; the
   retry after a timeout can genuinely repeat a request that succeeded.
-- **Single worker.** SQLite and a single dispatcher process are deliberate for v0.1;
-  running two workers can race on the same due rows.
+- **Single worker is the supported topology.** Atomic claims make a second dispatcher safe,
+  but SQLite and one worker are deliberate for v0.1; a claim lease is the recovery path,
+  not a distributed lock.
 - **Transform is path extraction**, not a template language.
 - **GitHub signatures only.** Other providers sign differently; adding one is a function
   in `security.py` and a header name in the ingest route.

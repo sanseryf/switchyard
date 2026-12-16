@@ -61,6 +61,13 @@ def test_health_reports_a_closed_database(tmp_path: Path) -> None:
     assert client.get("/health").status_code == 503
 
 
+def test_health_reports_a_read_only_database(tmp_path: Path) -> None:
+    client, store = make_client(tmp_path, lambda request: sink_response())
+    store._connection.execute("PRAGMA query_only = ON")
+    store._connection.commit()
+    assert client.get("/health").status_code == 503
+
+
 def test_routing_failure_does_not_store_the_event(tmp_path: Path) -> None:
     route = Route(
         id="broken",
@@ -226,9 +233,14 @@ def test_validation_failure_lands_in_the_dlq_with_the_report(tmp_path: Path) -> 
     letters = client.get("/dlq").json()["dead_letters"]
     assert len(letters) == 1
     assert letters[0]["reason"] == "validation"
-    assert letters[0]["report"] == report
+    assert letters[0]["group_count"] == len(report["groups"])
+    assert letters[0]["error_count"] == report["errors"]
+    assert "report" not in letters[0]
 
-    replay = client.post(f"/dlq/{letters[0]['id']}/replay")
+    replay = client.post(
+        f"/dlq/{letters[0]['id']}/replay",
+        headers={"X-Requested-With": "switchyard"},
+    )
     assert replay.status_code == 202
     assert replay.json()["replayed"] is True
 
@@ -236,4 +248,29 @@ def test_validation_failure_lands_in_the_dlq_with_the_report(tmp_path: Path) -> 
 def test_dlq_404s(tmp_path: Path) -> None:
     client, _ = make_client(tmp_path, lambda request: sink_response())
     assert client.get("/dlq/999").status_code == 404
-    assert client.post("/dlq/999/replay").status_code == 404
+    assert (
+        client.post(
+            "/dlq/999/replay",
+            headers={"X-Requested-With": "switchyard"},
+        ).status_code
+        == 404
+    )
+
+
+def test_replay_requires_the_same_origin_header(tmp_path: Path) -> None:
+    route = Route(
+        id="push-sink",
+        event="push",
+        destination="http://sink.test/hook",
+        retries=0,
+    )
+    client, _ = make_client(
+        tmp_path,
+        lambda request: httpx.Response(500),
+        routes=[route],
+    )
+    assert post(client, push_payload()).status_code == 202
+    letters = client.get("/dlq").json()["dead_letters"]
+    assert letters
+    response = client.post(f"/dlq/{letters[0]['id']}/replay")
+    assert response.status_code == 403

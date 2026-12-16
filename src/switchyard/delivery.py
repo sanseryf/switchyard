@@ -39,39 +39,74 @@ class Dispatcher:
         validator: AssayValidator | None = None,
         transport: httpx.BaseTransport | None = None,
         clock: Callable[[], float] = time.time,
+        on_result: Callable[[dict[str, Any]], None] | None = None,
     ) -> None:
-        """Create a dispatcher with HTTP clients, validator and clock."""
+        """Create a dispatcher with HTTP clients, validator, clock and result sink."""
         self.config = config
         self.store = store
         self.validator = validator or AssayValidator(transport=transport)
         self._client = httpx.Client(transport=transport)
         self._clock = clock
+        self._on_result = on_result
 
     # ------------------------------------------------------------------ public
 
+    def now(self) -> float:
+        """Return the dispatcher clock, so ingest and delivery use one time base."""
+        return self._clock()
+
     def deliver_pending(self, limit: int = 50) -> Counts:
-        """Attempt every due delivery, up to limit, and count the outcomes."""
+        """Lease and attempt due deliveries, up to limit, and count the outcomes."""
         counts: Counter[str] = Counter()
-        for delivery in self.store.due_deliveries(self._clock(), limit):
-            counts[self._deliver(delivery)] += 1
+        for delivery in self.store.claim_due(self._clock(), limit):
+            result = self._safe_deliver(delivery)
+            counts[result] += 1
+            self._emit(delivery, result)
         return dict(counts)
 
     def deliver_event(self, event_id: int) -> Counts:
         """Deliver only the due pending rows for an event.
 
-        Called by the ingest background task and by replay. A row waiting on backoff
-        must not be pulled forward just because another route for the same event was
-        accepted or replayed.
+        Called by the ingest background task and by replay. The row claim keeps the
+        serving process and the worker from delivering the same attempt.
         """
         counts: Counter[str] = Counter()
-        now = self._clock()
-        for delivery in self.store.pending_for_event(event_id):
-            if int(delivery["attempts"]) > 0 and float(delivery["next_attempt_at"]) > now:
-                continue
-            counts[self._deliver(delivery)] += 1
+        for delivery in self.store.claim_event(event_id, self._clock()):
+            result = self._safe_deliver(delivery)
+            counts[result] += 1
+            self._emit(delivery, result)
         return dict(counts)
 
     # ------------------------------------------------------------------ internals
+
+    def _safe_deliver(self, delivery: dict[str, Any]) -> str:
+        """Keep one bad row from killing the worker loop."""
+        try:
+            return self._deliver(delivery)
+        except Exception as exc:
+            route = self._route(delivery["route_id"])
+            if route is None:
+                self._dead(delivery, "route", "route is no longer configured")
+                return "dead"
+            return self._retry(
+                delivery,
+                route,
+                f"unexpected delivery error: {exc}",
+                reason="delivery",
+            )
+
+    def _emit(self, delivery: dict[str, Any], result: str) -> None:
+        """Pass one delivery outcome to the optional structured log sink."""
+        if self._on_result is None:
+            return
+        self._on_result(
+            {
+                "delivery_id": delivery["id"],
+                "event_id": delivery["event_id"],
+                "route_id": delivery["route_id"],
+                "result": result,
+            }
+        )
 
     def _deliver(self, delivery: dict[str, Any]) -> str:
         """Validate, deliver and classify one delivery."""
@@ -98,9 +133,12 @@ class Dispatcher:
         try:
             headers = {"content-type": "application/json"}
             if route.headers:
-                headers.update(route.headers)
+                # HTTP header names are case-insensitive; normalizing here lets a
+                # route override Content-Type instead of sending two headers.
+                for name, value in route.headers.items():
+                    headers[name.lower()] = value
             response = self._client.post(
-                route.destination,
+                delivery["destination"],
                 content=delivery["body"],
                 headers=headers,
                 timeout=route.timeout_seconds,

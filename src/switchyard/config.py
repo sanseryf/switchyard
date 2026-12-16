@@ -12,8 +12,11 @@ import os
 import re
 from pathlib import Path
 from typing import Any, Literal
+from urllib.parse import urlsplit
 
 import yaml
+from jsonschema import Draft202012Validator
+from jsonschema.exceptions import SchemaError
 from pydantic import (
     BaseModel,
     ConfigDict,
@@ -70,17 +73,25 @@ class Route(BaseModel):
     retries: int = Field(default=3, ge=0, le=10)
     timeout_seconds: float = Field(default=10.0, gt=0)
 
+    @field_validator("destination")
+    @classmethod
+    def _valid_destination(cls, value: str) -> str:
+        """Reject URLs httpx cannot parse before they reach the worker loop."""
+        try:
+            parsed = urlsplit(value)
+        except ValueError as exc:
+            raise ValueError(f"destination {value!r} is not a valid URL") from exc
+        if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+            raise ValueError(f"destination {value!r} must be an http(s) URL with a host")
+        return value
+
     @field_validator("headers")
     @classmethod
     def _valid_headers(cls, value: dict[str, str] | None) -> dict[str, str] | None:
-        """Reject empty header names and values that would break the request line."""
+        """Reject empty names, invalid tokens and values that would break the request."""
         if value is None:
             return value
-        for name, header_value in value.items():
-            if not name.strip():
-                raise ValueError("header names must not be empty")
-            if "\r" in name or "\n" in name or "\r" in header_value or "\n" in header_value:
-                raise ValueError(f"header {name!r} contains a newline")
+        _check_headers(value)
         return value
 
     @field_validator("transform")
@@ -164,6 +175,20 @@ def load_config(path: Path) -> Config:
 
 
 _ENV_PATTERN = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
+_HEADER_NAME = re.compile(r"^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$")
+
+
+def _check_headers(headers: dict[str, str]) -> None:
+    """Validate header names and ASCII values, including after env expansion."""
+    for name, header_value in headers.items():
+        if not _HEADER_NAME.fullmatch(name):
+            raise ValueError(f"header name {name!r} is not a valid HTTP token")
+        if any((ord(char) < 32 and char != "\t") or ord(char) == 127 for char in header_value):
+            raise ValueError(f"header {name!r} contains a control character")
+        try:
+            header_value.encode("ascii")
+        except UnicodeEncodeError as exc:
+            raise ValueError(f"header {name!r} must contain only ASCII characters") from exc
 
 
 def _expand_header(route_id: str, name: str, value: str) -> str:
@@ -186,20 +211,22 @@ def _resolve_headers(route: Route) -> Route:
     """Expand ``${ENV}`` in header values at load time, failing on a missing variable."""
     if not route.headers:
         return route
-    return route.model_copy(
-        update={
-            "headers": {
-                name: _expand_header(route.id, name, value) for name, value in route.headers.items()
-            }
-        }
-    )
+    expanded = {
+        name: _expand_header(route.id, name, value) for name, value in route.headers.items()
+    }
+    try:
+        _check_headers(expanded)
+    except ValueError as exc:
+        raise ConfigError(f"route {route.id!r}: {exc}") from exc
+    return route.model_copy(update={"headers": expanded})
 
 
 def _resolve_schema(route: Route, config_path: Path) -> Route:
-    """Read schema_path and store the schema on the route."""
+    """Read schema_path, validate the schema, and store it on the route."""
     stage = route.assay
     assert stage is not None
     if stage.schema_ is not None:
+        _validate_schema(stage.schema_, f"route {route.id!r} assay schema")
         return route
     if stage.schema_path is None:
         raise ConfigError(f"route {route.id!r}: assay needs either 'schema' or 'schema_path'")
@@ -214,4 +241,33 @@ def _resolve_schema(route: Route, config_path: Path) -> Route:
         raise ConfigError(f"schema {schema_path} is not valid JSON: {exc}") from exc
     if not isinstance(schema, dict):
         raise ConfigError(f"schema {schema_path} must be a JSON object")
+    _validate_schema(schema, f"schema {schema_path}")
     return route.model_copy(update={"assay": stage.model_copy(update={"schema_": schema})})
+
+
+def _validate_schema(schema: dict[str, Any], label: str) -> None:
+    """Reject invalid schemas and external refs that Assay's HTTP API cannot resolve."""
+    try:
+        Draft202012Validator.check_schema(schema)
+    except SchemaError as exc:
+        raise ConfigError(f"{label} is not a valid Draft 2020-12 schema: {exc.message}") from exc
+
+    def check_refs(value: Any) -> None:
+        """Walk the schema and reject refs that leave the document."""
+        if isinstance(value, dict):
+            for key, child in value.items():
+                if (
+                    key in {"$ref", "$dynamicRef"}
+                    and isinstance(child, str)
+                    and not child.startswith("#")
+                ):
+                    raise ConfigError(
+                        f"{label} contains external reference {child!r}; "
+                        "inline shared definitions or use a self-contained schema"
+                    )
+                check_refs(child)
+        elif isinstance(value, list):
+            for child in value:
+                check_refs(child)
+
+    check_refs(schema)

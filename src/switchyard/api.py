@@ -10,7 +10,6 @@ from __future__ import annotations
 import json
 import os
 import sqlite3
-import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -22,7 +21,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
 from . import __version__
-from .config import Config, Route
+from .config import Config
 from .delivery import Dispatcher
 from .routing import RoutingError, build_body, matching_routes
 from .security import verify_signature
@@ -117,21 +116,7 @@ def create_app(
                 status_code=503,
                 detail=f"webhook secret is not configured (set {config.secret_env})",
             )
-        declared = request.headers.get("content-length")
-        if declared is not None:
-            try:
-                if int(declared) > config.max_body_bytes:
-                    raise HTTPException(
-                        status_code=413,
-                        detail=f"body exceeds {config.max_body_bytes:,} bytes",
-                    )
-            except ValueError:
-                pass
-        body = await request.body()
-        if len(body) > config.max_body_bytes:
-            raise HTTPException(
-                status_code=413, detail=f"body exceeds {config.max_body_bytes:,} bytes"
-            )
+        body = await _read_capped_body(request, config.max_body_bytes)
         signature = request.headers.get("X-Hub-Signature-256")
         if not verify_signature(webhook_secret, body, signature):
             raise HTTPException(status_code=401, detail="invalid signature")
@@ -151,7 +136,7 @@ def create_app(
 
         event = request.headers.get("X-GitHub-Event", "unknown")
         routes = matching_routes(config, event, payload)
-        prepared: list[tuple[Route, str]] = []
+        prepared: list[tuple[str, str, str]] = []
         for route in routes:
             try:
                 body_text = build_body(route, event, delivery, payload)
@@ -159,21 +144,17 @@ def create_app(
                 # Do not persist the event: GitHub's retry should not be swallowed
                 # as a duplicate while the route is still broken.
                 raise HTTPException(status_code=500, detail=str(exc)) from exc
-            prepared.append((route, body_text))
+            prepared.append((route.id, route.destination, body_text))
 
-        event_id, duplicate = database.add_event(delivery, event, payload)
+        event_id, duplicate = database.add_event_with_deliveries(
+            delivery,
+            event,
+            payload,
+            prepared,
+            now=dispatch.now(),
+        )
         if duplicate:
             return _duplicate_response(event_id)
-
-        for route, body_text in prepared:
-            database.add_delivery(
-                event_id,
-                route.id,
-                route.destination,
-                body_text,
-                payload,
-                now=time.time(),
-            )
         if prepared:
             background.add_task(dispatch.deliver_event, event_id)
         return JSONResponse(
@@ -192,8 +173,8 @@ def create_app(
 
     @app.get("/dlq")
     def list_dead_letters(limit: int = 50, reason: str | None = None) -> dict[str, Any]:
-        """Return dead letters, optionally filtered by reason."""
-        return {"dead_letters": database.dead_letters(_limit(limit), reason)}
+        """Return lightweight dead-letter rows, optionally filtered by reason."""
+        return {"dead_letters": database.dead_letter_summaries(_limit(limit), reason)}
 
     @app.get("/dlq/{dead_id}")
     def show_dead_letter(dead_id: int) -> dict[str, Any]:
@@ -204,12 +185,21 @@ def create_app(
         return dead
 
     @app.post("/dlq/{dead_id}/replay", status_code=202)
-    def replay(dead_id: int, background: BackgroundTasks) -> dict[str, Any]:
+    def replay(
+        dead_id: int,
+        request: Request,
+        background: BackgroundTasks,
+    ) -> dict[str, Any]:
         """Queue a dead letter again and attempt delivery."""
+        if request.headers.get("X-Requested-With") != "switchyard":
+            raise HTTPException(
+                status_code=403,
+                detail="replay requires the X-Requested-With: switchyard header",
+            )
         dead = database.dead_letter(dead_id)
         if dead is None:
             raise HTTPException(status_code=404, detail="dead letter not found")
-        new_delivery = database.replay(dead_id, now=time.time())
+        new_delivery = database.replay(dead_id, now=dispatch.now())
         background.add_task(dispatch.deliver_event, dead["event_id"])
         return {"replayed": True, "event_id": dead["event_id"], "delivery_id": new_delivery}
 
@@ -219,6 +209,18 @@ def create_app(
 def _limit(value: int) -> int:
     """Clamp a dashboard page size so a query string cannot ask for everything."""
     return max(1, min(int(value), 200))
+
+
+async def _read_capped_body(request: Request, max_bytes: int) -> bytes:
+    """Read a request body with a hard byte cap before JSON parsing or HMAC work."""
+    chunks: list[bytes] = []
+    size = 0
+    async for chunk in request.stream():
+        size += len(chunk)
+        if size > max_bytes:
+            raise HTTPException(status_code=413, detail=f"body exceeds {max_bytes:,} bytes")
+        chunks.append(chunk)
+    return b"".join(chunks)
 
 
 def _duplicate_response(event_id: int) -> JSONResponse:

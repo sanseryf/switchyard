@@ -71,7 +71,11 @@ def worker(
     """Retry pending deliveries; run it continuously or from cron with --once."""
     settings = _load(config)
     with Store(settings.database) as store:
-        dispatcher = Dispatcher(settings, store)
+        dispatcher = Dispatcher(
+            settings,
+            store,
+            on_result=lambda row: typer.echo(json.dumps(row, sort_keys=True)),
+        )
         while True:
             counts = dispatcher.deliver_pending()
             if any(counts.values()):

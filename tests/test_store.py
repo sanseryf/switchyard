@@ -74,3 +74,43 @@ def test_a_dead_letter_keeps_the_report_and_replays(tmp_path: Path) -> None:
 def test_replay_of_a_missing_dead_letter_is_none(tmp_path: Path) -> None:
     with Store(tmp_path / "db.sqlite") as store:
         assert store.replay(999, now=1.0) is None
+
+
+def test_event_and_deliveries_are_inserted_atomically(tmp_path: Path) -> None:
+    with Store(tmp_path / "db.sqlite") as store:
+        event_id, duplicate = store.add_event_with_deliveries(
+            "d-1",
+            "push",
+            {"a": 1},
+            [
+                ("route-a", "http://a.test/", '{"a": 1}'),
+                ("route-b", "http://b.test/", '{"a": 1}'),
+            ],
+            now=10.0,
+        )
+        assert duplicate is False
+        assert store.event(event_id) is not None
+        assert len(store.due_deliveries(10.0)) == 2
+
+        again, duplicate_again = store.add_event_with_deliveries(
+            "d-1",
+            "push",
+            {"a": 1},
+            [("route-c", "http://c.test/", '{"a": 1}')],
+            now=20.0,
+        )
+        assert again == event_id
+        assert duplicate_again is True
+        assert len(store.due_deliveries(20.0)) == 2
+
+
+def test_claim_due_is_exclusive_until_the_lease_expires(tmp_path: Path) -> None:
+    with Store(tmp_path / "db.sqlite") as store:
+        event_id, _ = store.add_event("d-1", "push", {"a": 1})
+        store.add_delivery(event_id, "route", "http://a.test/", "{}", {"a": 1}, now=100.0)
+        first = store.claim_due(100.0, lease_seconds=30.0)
+        assert len(first) == 1
+        assert store.claim_due(100.0, lease_seconds=30.0) == []
+        assert len(store.claim_due(131.0, lease_seconds=30.0)) == 1
+        store.reschedule(first[0]["id"], attempts=1, next_attempt_at=200.0, error="retry")
+        assert len(store.claim_due(200.0, lease_seconds=30.0)) == 1

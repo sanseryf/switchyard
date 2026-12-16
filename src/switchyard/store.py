@@ -36,9 +36,11 @@ CREATE TABLE IF NOT EXISTS deliveries (
     status TEXT NOT NULL DEFAULT 'pending',
     attempts INTEGER NOT NULL DEFAULT 0,
     next_attempt_at REAL NOT NULL,
+    claimed_until REAL,
     last_error TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_deliveries_due ON deliveries(status, next_attempt_at);
+CREATE INDEX IF NOT EXISTS idx_deliveries_event ON deliveries(event_id, status);
 CREATE TABLE IF NOT EXISTS dead_letters (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     delivery_id INTEGER NOT NULL,
@@ -49,8 +51,11 @@ CREATE TABLE IF NOT EXISTS dead_letters (
     body TEXT NOT NULL,
     payload TEXT NOT NULL,
     report TEXT,
+    group_count INTEGER NOT NULL DEFAULT 0,
+    error_count INTEGER NOT NULL DEFAULT 0,
     created_at REAL NOT NULL
 );
+CREATE INDEX IF NOT EXISTS idx_dead_letters_reason ON dead_letters(reason, id);
 """
 
 
@@ -84,7 +89,27 @@ class Store:
         self._connection = sqlite3.connect(self.path, check_same_thread=False)
         self._connection.row_factory = sqlite3.Row
         self._connection.executescript(SCHEMA)
+        self._migrate()
         self._connection.commit()
+
+    def _migrate(self) -> None:
+        """Add columns introduced after the first schema revision."""
+        delivery_columns = {
+            str(row["name"]) for row in self._connection.execute("PRAGMA table_info(deliveries)")
+        }
+        if "claimed_until" not in delivery_columns:
+            self._connection.execute("ALTER TABLE deliveries ADD COLUMN claimed_until REAL")
+        dead_columns = {
+            str(row["name"]) for row in self._connection.execute("PRAGMA table_info(dead_letters)")
+        }
+        if "group_count" not in dead_columns:
+            self._connection.execute(
+                "ALTER TABLE dead_letters ADD COLUMN group_count INTEGER NOT NULL DEFAULT 0"
+            )
+        if "error_count" not in dead_columns:
+            self._connection.execute(
+                "ALTER TABLE dead_letters ADD COLUMN error_count INTEGER NOT NULL DEFAULT 0"
+            )
 
     @_locked
     def close(self) -> None:
@@ -93,8 +118,24 @@ class Store:
 
     @_locked
     def ping(self) -> bool:
-        """Return True when the database answers a trivial query."""
-        self._connection.execute("SELECT 1").fetchone()
+        """Return True when the schema exists and SQLite can take a write lock."""
+        table = self._connection.execute(
+            "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'deliveries'"
+        ).fetchone()
+        if table is None:
+            raise sqlite3.DatabaseError("deliveries table is missing")
+        try:
+            self._connection.execute("BEGIN IMMEDIATE")
+        except sqlite3.Error:
+            raise
+        finally:
+            if self._connection.in_transaction:
+                self._connection.rollback()
+        result = self._connection.execute("PRAGMA quick_check(1)").fetchone()
+        if result is None or result[0] != "ok":
+            raise sqlite3.DatabaseError(
+                f"sqlite quick_check failed: {result[0] if result else 'no result'}"
+            )
         return True
 
     def __enter__(self) -> Store:
@@ -139,6 +180,46 @@ class Store:
         ).fetchone()
         return int(row["id"]) if row else None
 
+    @_locked
+    def add_event_with_deliveries(
+        self,
+        delivery: str,
+        event: str,
+        payload: dict[str, Any],
+        deliveries: list[tuple[str, str, str]],
+        *,
+        now: float,
+    ) -> tuple[int, bool]:
+        """Insert an event and all its deliveries in one transaction.
+
+        A crash cannot leave a deduplicated event with missing route rows. If another
+        process wins the unique delivery id, return that event and ``duplicate=True``.
+        """
+        payload_text = json.dumps(payload, ensure_ascii=False)
+        try:
+            with self._connection:
+                cursor = self._connection.execute(
+                    "INSERT INTO events (delivery, event, payload, received_at) "
+                    "VALUES (?, ?, ?, ?)",
+                    (delivery, event, payload_text, now),
+                )
+                event_id = int(cursor.lastrowid or 0)
+                for route_id, destination, body in deliveries:
+                    self._connection.execute(
+                        "INSERT INTO deliveries "
+                        "(event_id, route_id, destination, body, payload, status, attempts, next_attempt_at) "
+                        "VALUES (?, ?, ?, ?, ?, 'pending', 0, ?)",
+                        (event_id, route_id, destination, body, payload_text, now),
+                    )
+        except sqlite3.IntegrityError:
+            row = self._connection.execute(
+                "SELECT id FROM events WHERE delivery = ?", (delivery,)
+            ).fetchone()
+            if row is None:  # pragma: no cover - the unique index guarantees one
+                raise
+            return int(row["id"]), True
+        return event_id, False
+
     # ------------------------------------------------------------------ deliveries
 
     @_locked
@@ -173,6 +254,40 @@ class Store:
         return [dict(row) for row in rows]
 
     @_locked
+    def claim_due(
+        self, now: float, limit: int = 50, *, lease_seconds: float = 300.0
+    ) -> list[dict[str, Any]]:
+        """Atomically lease due rows so only one process delivers each attempt."""
+        with self._connection:
+            rows = self._connection.execute(
+                "UPDATE deliveries SET claimed_until = ? "
+                "WHERE id IN ("
+                "SELECT id FROM deliveries WHERE status = 'pending' AND next_attempt_at <= ? "
+                "AND (claimed_until IS NULL OR claimed_until <= ?) "
+                "ORDER BY next_attempt_at LIMIT ?"
+                ") RETURNING *",
+                (now + lease_seconds, now, now, limit),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    @_locked
+    def claim_event(
+        self, event_id: int, now: float, *, lease_seconds: float = 300.0
+    ) -> list[dict[str, Any]]:
+        """Lease due rows for one event; a claimed row is invisible to other workers."""
+        with self._connection:
+            rows = self._connection.execute(
+                "UPDATE deliveries SET claimed_until = ? "
+                "WHERE id IN ("
+                "SELECT id FROM deliveries WHERE event_id = ? AND status = 'pending' "
+                "AND next_attempt_at <= ? AND (claimed_until IS NULL OR claimed_until <= ?) "
+                "ORDER BY next_attempt_at"
+                ") RETURNING *",
+                (now + lease_seconds, event_id, now, now),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    @_locked
     def pending_for_event(self, event_id: int) -> list[dict[str, Any]]:
         """All pending deliveries for one event."""
         rows = self._connection.execute(
@@ -192,7 +307,8 @@ class Store:
     def mark_delivered(self, delivery_id: int) -> None:
         """Mark a delivery delivered and clear its last error."""
         self._connection.execute(
-            "UPDATE deliveries SET status = 'delivered', last_error = NULL WHERE id = ?",
+            "UPDATE deliveries SET status = 'delivered', claimed_until = NULL, "
+            "last_error = NULL WHERE id = ?",
             (delivery_id,),
         )
         self._connection.commit()
@@ -203,7 +319,8 @@ class Store:
     ) -> None:
         """Record a failed attempt and schedule the next one."""
         self._connection.execute(
-            "UPDATE deliveries SET attempts = ?, next_attempt_at = ?, last_error = ? WHERE id = ?",
+            "UPDATE deliveries SET attempts = ?, next_attempt_at = ?, claimed_until = NULL, "
+            "last_error = ? WHERE id = ?",
             (attempts, next_attempt_at, error, delivery_id),
         )
         self._connection.commit()
@@ -228,13 +345,15 @@ class Store:
         """
         with self._connection:
             self._connection.execute(
-                "UPDATE deliveries SET status = 'dead', last_error = ? WHERE id = ?",
+                "UPDATE deliveries SET status = 'dead', claimed_until = NULL, last_error = ? "
+                "WHERE id = ?",
                 (error, delivery["id"]),
             )
             cursor = self._connection.execute(
                 "INSERT INTO dead_letters "
-                "(delivery_id, event_id, route_id, destination, reason, body, payload, report, created_at) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "(delivery_id, event_id, route_id, destination, reason, body, payload, report, "
+                "group_count, error_count, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     delivery["id"],
                     delivery["event_id"],
@@ -244,6 +363,8 @@ class Store:
                     delivery["body"],
                     delivery["payload"],
                     json.dumps(report, ensure_ascii=False) if report is not None else None,
+                    len(report.get("groups", [])) if report else 0,
+                    int(report.get("errors", 0)) if report else 0,
                     now,
                 ),
             )
@@ -263,6 +384,24 @@ class Store:
         return [_with_report(row) for row in rows]
 
     @_locked
+    def dead_letter_summaries(
+        self, limit: int = 100, reason: str | None = None
+    ) -> list[dict[str, Any]]:
+        """Lightweight DLQ rows for dashboards: no body, payload or report blob."""
+        query = (
+            "SELECT id, delivery_id, event_id, route_id, destination, reason, "
+            "group_count, error_count, created_at FROM dead_letters"
+        )
+        parameters: list[Any] = []
+        if reason:
+            query += " WHERE reason = ?"
+            parameters.append(reason)
+        query += " ORDER BY id DESC LIMIT ?"
+        parameters.append(limit)
+        rows = self._connection.execute(query, parameters).fetchall()
+        return [dict(row) for row in rows]
+
+    @_locked
     def dead_letter(self, dead_id: int) -> dict[str, Any] | None:
         """Return one dead letter with its parsed report, or None."""
         row = self._connection.execute(
@@ -272,7 +411,7 @@ class Store:
 
     @_locked
     def replay(self, dead_id: int, *, now: float) -> int | None:
-        """Queue the dead letter's payload again under the current route config."""
+        """Queue the dead letter's stored body for its stored destination again."""
         dead = self.dead_letter(dead_id)
         if dead is None:
             return None
@@ -324,8 +463,9 @@ class Store:
             "SUM(CASE WHEN d.status = 'delivered' THEN 1 ELSE 0 END) AS delivered, "
             "SUM(CASE WHEN d.status = 'pending' THEN 1 ELSE 0 END) AS pending, "
             "SUM(CASE WHEN d.status = 'dead' THEN 1 ELSE 0 END) AS dead "
-            "FROM events e LEFT JOIN deliveries d ON d.event_id = e.id "
-            "GROUP BY e.id ORDER BY e.id DESC LIMIT ?",
+            "FROM (SELECT * FROM events ORDER BY id DESC LIMIT ?) e "
+            "LEFT JOIN deliveries d ON d.event_id = e.id "
+            "GROUP BY e.id ORDER BY e.id DESC",
             (limit,),
         ).fetchall()
         return [dict(row) for row in rows]

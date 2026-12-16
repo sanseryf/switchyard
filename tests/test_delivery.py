@@ -180,3 +180,108 @@ def test_route_headers_are_sent_to_the_destination(tmp_path: Path, clock) -> Non
     queue(store, cfg)
     assert dispatcher.deliver_pending() == {"delivered": 1}
     assert seen[0].headers["authorization"] == "Bearer route-token"
+
+
+def test_route_content_type_overrides_the_default(tmp_path: Path, clock) -> None:
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return sink_response()
+
+    route = Route(
+        id="push-sink",
+        event="push",
+        destination="http://sink.test/hook",
+        headers={"Content-Type": "application/vnd.switchyard+json"},
+    )
+    config = make_config(tmp_path, routes=[route])
+    cfg, store, dispatcher = build(tmp_path, handler, clock, config)
+    queue(store, cfg)
+    assert dispatcher.deliver_pending() == {"delivered": 1}
+    values = [value for key, value in seen[0].headers.items() if key.lower() == "content-type"]
+    assert values == ["application/vnd.switchyard+json"]
+
+
+def test_replay_uses_the_stored_destination(tmp_path: Path, clock) -> None:
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return sink_response()
+
+    old_route = Route(
+        id="push-sink",
+        event="push",
+        destination="http://old.test/hook",
+    )
+    new_route = Route(
+        id="push-sink",
+        event="push",
+        destination="http://new.test/hook",
+    )
+    store = Store(tmp_path / "switchyard.db")
+    old_config = make_config(tmp_path, routes=[old_route])
+    queue(store, old_config)
+    dead_row = store.due_deliveries(clock())[0]
+    store.mark_dead(dead_row, reason="delivery", error="exhausted", now=clock())
+    dead = store.dead_letters()[0]
+    replayed = store.replay(dead["id"], now=clock())
+    assert replayed is not None
+    new_config = make_config(tmp_path, routes=[new_route])
+    dispatcher = Dispatcher(
+        new_config,
+        store,
+        transport=transport(handler),
+        clock=clock,
+    )
+    dispatcher.deliver_event(dead["event_id"])
+    assert len(seen) == 1
+    assert str(seen[0].url).startswith("http://old.test/")
+    store.close()
+
+
+def test_unexpected_delivery_error_does_not_stop_the_worker(tmp_path: Path, clock) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise RuntimeError("transport blew up")
+
+    route = Route(
+        id="push-sink",
+        event="push",
+        destination="http://sink.test/hook",
+        retries=1,
+    )
+    config = make_config(tmp_path, routes=[route])
+    cfg, store, dispatcher = build(tmp_path, handler, clock, config)
+    event_id, _ = queue(store, cfg)
+    assert dispatcher.deliver_pending() == {"retried": 1}
+    assert store.pending_for_event(event_id)[0]["claimed_until"] is None
+
+
+def test_dispatcher_reports_each_delivery_outcome(tmp_path: Path, clock) -> None:
+    results: list[dict] = []
+    route = Route(
+        id="push-sink",
+        event="push",
+        destination="http://sink.test/hook",
+    )
+    config = make_config(tmp_path, routes=[route])
+    store = Store(config.database)
+    dispatcher = Dispatcher(
+        config,
+        store,
+        transport=transport(lambda request: sink_response()),
+        clock=clock,
+        on_result=results.append,
+    )
+    queue(store, config)
+    assert dispatcher.deliver_pending() == {"delivered": 1}
+    assert results == [
+        {
+            "delivery_id": 1,
+            "event_id": 1,
+            "route_id": "push-sink",
+            "result": "delivered",
+        }
+    ]
+    store.close()

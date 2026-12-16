@@ -235,3 +235,91 @@ def test_missing_header_environment_variable_is_rejected(tmp_path: Path) -> None
                 """,
             )
         )
+
+
+def test_expanded_header_newlines_are_rejected(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("DEST_TOKEN", "bad\nvalue")
+    with pytest.raises(ConfigError, match="control character"):
+        load_config(
+            write(
+                tmp_path,
+                """
+                routes:
+                  - id: r
+                    destination: http://a.test/
+                    headers:
+                      Authorization: Bearer ${DEST_TOKEN}
+                """,
+            )
+        )
+
+
+def test_expanded_header_unicode_is_rejected(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("DEST_TOKEN", "caf\u00e9")
+    with pytest.raises(ConfigError, match="ASCII"):
+        load_config(
+            write(
+                tmp_path,
+                """
+                routes:
+                  - id: r
+                    destination: http://a.test/
+                    headers:
+                      Authorization: Bearer ${DEST_TOKEN}
+                """,
+            )
+        )
+
+
+def test_destination_must_be_an_http_url(tmp_path: Path) -> None:
+    with pytest.raises(ConfigError, match="invalid routes"):
+        load_config(
+            write(
+                tmp_path,
+                """
+                routes:
+                  - id: r
+                    destination: http://[::1
+                """,
+            )
+        )
+
+
+def test_schema_path_must_be_a_valid_self_contained_schema(tmp_path: Path) -> None:
+    (tmp_path / "schema.json").write_text('{"type": "banana"}', encoding="utf-8")
+    with pytest.raises(ConfigError, match="Draft 2020-12"):
+        load_config(
+            write(
+                tmp_path,
+                """
+                routes:
+                  - id: r
+                    destination: http://a.test/
+                    assay:
+                      url: http://assay.test/assay
+                      schema_path: schema.json
+                """,
+            )
+        )
+
+
+def test_schema_path_external_refs_are_rejected(tmp_path: Path) -> None:
+    (tmp_path / "schema.json").write_text('{"$ref": "other.json#/$defs/thing"}', encoding="utf-8")
+    with pytest.raises(ConfigError, match="external reference"):
+        load_config(
+            write(
+                tmp_path,
+                """
+                routes:
+                  - id: r
+                    destination: http://a.test/
+                    assay:
+                      url: http://assay.test/assay
+                      schema_path: schema.json
+                """,
+            )
+        )

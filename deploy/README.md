@@ -63,9 +63,14 @@ Both must share the same `/state` volume, and only one worker may run.
 
 The database is the state. A nightly `sqlite3 switchyard.db ".backup backup.db"` (or
 `cp` while the services are stopped) is enough; dead letters are the part you cannot
-reconstruct.
+reconstruct. Old delivery attempts are retained too: the database grows with webhook
+history, so schedule a retention/archival job once volume is known. The API and worker
+must run with the same route file and the same database path.
 
 ## Health
 
-`GET /health` returns the version. The worker logs a JSON line whenever it processes a
-delivery, so `journalctl -u switchyard-worker` is the retry history.
+`GET /health` checks that the SQLite schema exists, can take a write lock and passes
+`PRAGMA quick_check(1)`. It returns 503 when the database is missing, read-only or
+corrupt. The worker logs one JSON object per delivery outcome (`delivery_id`, `event_id`,
+`route_id`, `result`) and an aggregate count line, so `journalctl -u
+switchyard-worker` is the retry history.

@@ -4,6 +4,37 @@ All notable changes to Switchyard are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [0.6.0] - 2026-12-16
+
+### Security
+
+- Inbound webhook bodies are streamed through a hard byte cap before signature or JSON
+  work, so a chunked request cannot force unbounded buffering.
+- Destination URLs, header names and expanded header values are validated at startup;
+  malformed URLs, non-ASCII values and env-injected CR/LF fail load instead of killing
+  the worker.
+- Replay requires `X-Requested-With: switchyard`, blocking cross-site form replay.
+- Schema files are schema-checked at load and external `$ref` values are rejected;
+  Assay's HTTP API cannot resolve them.
+
+### Fixed
+
+- The event and all route deliveries commit in one transaction; a failed or crashed
+  ingest cannot leave a deduplicated event with missing work.
+- Pending rows are leased with an atomic claim, so the serving background task and the
+  worker cannot claim the same attempt; expired leases are recoverable.
+- A per-delivery exception is dead-lettered/retried instead of terminating the worker.
+- Replay consistently uses the stored destination and body, as the README promised.
+- `/health` checks the schema, write lock and `quick_check`, not just `SELECT 1`.
+- `/dlq` lists metadata and summary counts without payloads, bodies or reports; indexes
+  cover event deliveries and reason-filtered dead letters.
+- Route `Content-Type` overrides the default case-insensitively.
+
+### Build
+
+- The Docker image installs from `uv.lock`; CI pins the uv version.
+- Added `jsonschema` for startup schema validation.
+
 ## [0.5.0] - 2026-12-16
 
 ### Added

@@ -215,11 +215,11 @@ function renderDlq(letters) {
     row.appendChild(cell(letter.route_id, "mono"));
     row.appendChild(cell(letter.event_id, "mono"));
     row.appendChild(cell(relative(letter.created_at)));
-    const report = letter.report;
-    const summary = report
-      ? (report.groups ? plural(report.groups.length, "group") + ", " : "") +
-        plural(report.errors || 0, "error")
-      : "none";
+    const groups = Number(letter.group_count || 0);
+    const errors = Number(letter.error_count || 0);
+    const summary = letter.group_count === undefined
+      ? "none"
+      : (groups ? plural(groups, "group") + ", " : "") + plural(errors, "error");
     row.appendChild(cell(summary, "mono"));
     ui.dlqBody.appendChild(row);
   });
@@ -364,7 +364,8 @@ async function replay() {
   ui.drawerStatus.textContent = "Replaying...";
   try {
     const result = await getJSON("/dlq/" + currentDeadLetter.id + "/replay", {
-      method: "POST"
+      method: "POST",
+      headers: { "X-Requested-With": "switchyard" }
     });
     ui.drawerStatus.textContent =
       "Queued as delivery #" + result.delivery_id + ". Re-validated before sending.";
