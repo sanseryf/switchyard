@@ -1,4 +1,6 @@
-FROM python:3.12-slim
+# AWS Public ECR mirrors the official Docker Hub Python image; using it avoids
+# Docker Hub anonymous-token failures during CI pulls.
+FROM public.ecr.aws/docker/library/python:3.12-slim
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1
