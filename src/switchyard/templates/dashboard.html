@@ -63,6 +63,25 @@
     <div class="stat ok"><span>Delivered</span><strong id="stat-delivered">0</strong></div>
     <div class="stat wait"><span>Pending</span><strong id="stat-pending">0</strong></div>
     <div class="stat bad"><span>Dead letters</span><strong id="stat-dead">0</strong></div>
+    <div class="stat bad"><span>Rejected</span><strong id="stat-rejected">0</strong></div>
+  </section>
+
+  <section class="panel lookup-panel" aria-labelledby="lookup-heading">
+    <div class="panel-head">
+      <div>
+        <p class="panel-eyebrow">Operator</p>
+        <h2 id="lookup-heading">Lookup</h2>
+      </div>
+      <span class="subtle">event id, delivery id, route, destination or reason</span>
+    </div>
+    <form class="lookup-form" id="lookup-form">
+      <label class="filter">
+        <span>Search</span>
+        <input id="lookup-query" type="search" autocomplete="off" placeholder="demo-bad-1">
+      </label>
+      <button type="submit" class="primary">Search</button>
+    </form>
+    <div class="lookup-results" id="lookup-results"></div>
   </section>
 
   <div class="columns">

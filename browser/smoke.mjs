@@ -20,6 +20,17 @@ const ingest = await fetch(`${BASE}/webhooks/github`, {
   body
 });
 if (!ingest.ok) throw new Error("webhook ingest failed: " + ingest.status);
+const rejected = await fetch(`${BASE}/webhooks/github`, {
+  method: "POST",
+  headers: {
+    "content-type": "application/json",
+    "X-GitHub-Event": "push",
+    "X-GitHub-Delivery": "browser-smoke-bad",
+    "X-Hub-Signature-256": "sha256=bad"
+  },
+  body
+});
+if (rejected.status !== 401) throw new Error("bad signature was not rejected: " + rejected.status);
 await sleep(800);
 
 const browser = await puppeteer.launch({
@@ -45,7 +56,8 @@ await page.waitForSelector("#dlq-body tr.clickable");
 const before = await page.evaluate(() => ({
   rows: document.querySelectorAll("#dlq-body tr.clickable").length,
   role: document.querySelector("#drawer").getAttribute("role"),
-  modal: document.querySelector("#drawer").getAttribute("aria-modal")
+  modal: document.querySelector("#drawer").getAttribute("aria-modal"),
+  rejected: document.querySelector("#stat-rejected").textContent
 }));
 await page.focus("#dlq-body tr.clickable");
 const focusedKey = await page.evaluate(() => document.activeElement.dataset.rowKey);
@@ -70,6 +82,10 @@ const closed = await page.evaluate(() => ({
   mainInert: document.querySelector("main.shell").inert,
   activeKey: document.activeElement.dataset.rowKey || document.activeElement.tagName
 }));
+await page.type("#lookup-query", "browser-smoke-1");
+await page.click("#lookup-form button[type='submit']");
+await sleep(400);
+const lookup = await page.evaluate(() => document.querySelector("#lookup-results").textContent);
 
 const failures = [];
 const check = (name, condition) => {
@@ -77,12 +93,14 @@ const check = (name, condition) => {
 };
 check("dead letter row appears", before.rows === 1);
 check("drawer is a dialog", before.role === "dialog" && before.modal === "true");
+check("rejected webhook is counted", Number(before.rejected) >= 1);
 check("focus survives refresh", retained === focusedKey);
 check("drawer opens and focuses the close button", opened.drawerHidden === false && opened.activeId === "drawer-close");
 check("drawer makes the page inert", opened.mainInert === true);
 check("drawer shows replay history", opened.hasReplayHistory === true);
 check("closing restores focus and page interaction", closed.drawerHidden === true && closed.mainInert === false && closed.activeKey === focusedKey);
+check("lookup finds the event", lookup.includes("browser-smoke-1"));
 check("no page errors", errors.length === 0);
-console.log(JSON.stringify({ before, focusedKey, retained, opened, closed, dialogs, failures, errors }, null, 2));
+console.log(JSON.stringify({ before, focusedKey, retained, opened, closed, lookup: lookup.slice(0, 200), dialogs, failures, errors }, null, 2));
 await browser.close();
 if (failures.length) process.exitCode = 1;

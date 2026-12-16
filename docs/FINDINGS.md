@@ -2,7 +2,13 @@
 
 This ledger is the durable record of review findings. New reviews add IDs and evidence;
 fixed items keep their ID and move to Fixed so they are not re-reported without a
-regression. Current release: 0.9.0.
+regression. Current release: 0.10.0.
+
+## Fixed in 0.10.0
+
+| ID | Severity | Finding | Evidence / regression test |
+| --- | --- | --- | --- |
+| SW-015 | Medium | No operator event/delivery lookup, paging, explicit resend, or rejected-webhook diagnostics. | `/ui/lookup` with paging, lookup panel with resend, `/deliveries/{id}/resend`, `/ui/rejections` and per-reason counters shown in stats. `tests/test_store.py`, `tests/test_api.py`, browser smoke. |
 
 ## Fixed in 0.7.0
 
@@ -38,9 +44,7 @@ regression. Current release: 0.9.0.
 
 ## Open
 
-| ID | Severity | Finding | Next step |
-| --- | --- | --- | --- |
-| SW-015 | Medium | No operator event/delivery lookup, paging, explicit resend, or rejected-webhook diagnostics. | Add lookup/paging, resend action, rejection counters and readiness checks. |
+No open items at 0.10.0. New findings will be added here with an ID.
 
 ## Review protocol
 

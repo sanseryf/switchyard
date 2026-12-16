@@ -1,8 +1,8 @@
 # Switchyard walkthrough video
 
-[Watch the Switchyard walkthrough](switchyard-demo.mp4) (23 seconds, 1440x900, captioned, no audio).
+[Watch the Switchyard walkthrough](switchyard-demo.mp4) (26 seconds, 1440x900, captioned, no audio).
 
-The recording uses the real Switchyard 0.9.0 dashboard, Assay 1.10.0 API, and a local
+The recording uses the real Switchyard 0.10.0 dashboard, Assay 1.10.0 API, and a local
 receiver. It shows:
 
 1. A signed `member` webhook whose payload Assay rejects: nothing reaches the receiver
@@ -13,6 +13,8 @@ receiver. It shows:
    dead-lettered with the final error and attempt count.
 5. Starting the destination again, opening that delivery failure, and using Replay.
    The replay is delivered while the original dead letter stays as history.
+6. Using operator lookup to find the event, delivery and dead-letter report by delivery
+   id.
 
 The demo route file used two local routes, `members-to-sink` (validated by Assay) and
 `delivery-check` (destination on port 9101, initially down), against a scratch SQLite

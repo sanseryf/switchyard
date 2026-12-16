@@ -18,6 +18,10 @@ const ui = {
   drawerStatus: document.getElementById("drawer-status"),
   drawerClose: document.getElementById("drawer-close"),
   replay: document.getElementById("replay"),
+  lookupForm: document.getElementById("lookup-form"),
+  lookupQuery: document.getElementById("lookup-query"),
+  lookupResults: document.getElementById("lookup-results"),
+  statRejected: document.getElementById("stat-rejected"),
   themeToggle: document.getElementById("theme-toggle"),
   themeColor: document.getElementById("theme-color")
 };
@@ -27,6 +31,8 @@ let refreshTimer = null;
 let detailRequest = 0;
 let dashboardRequest = 0;
 let deliveryRequest = 0;
+let lookupOffset = 0;
+let lookupText = "";
 let drawerTriggerKey = null;
 
 const pageRegions = document.querySelectorAll(".masthead, .shell, .footer");
@@ -114,6 +120,7 @@ function renderStats(stats) {
   ui.statDelivered.textContent = stats.deliveries.delivered || 0;
   ui.statPending.textContent = stats.deliveries.pending || 0;
   ui.statDead.textContent = stats.dead_letters;
+  ui.statRejected.textContent = (stats.rejections && stats.rejections.total) || 0;
 }
 
 function renderRoutes(routes) {
@@ -270,6 +277,152 @@ async function loadAll() {
     if (sequence === dashboardRequest) showBanner("");
   } catch (error) {
     if (sequence === dashboardRequest) showBanner("Could not refresh: " + error.message);
+  }
+}
+
+async function loadLookup(offset = 0) {
+  if (!lookupText) {
+    ui.lookupResults.replaceChildren();
+    return;
+  }
+  try {
+    const data = await getJSON(
+      "/ui/lookup?q=" +
+        encodeURIComponent(lookupText) +
+        "&limit=20&offset=" +
+        Math.max(0, offset)
+    );
+    lookupOffset = data.offset;
+    renderLookup(data);
+  } catch (error) {
+    showBanner("Could not look up: " + error.message);
+  }
+}
+
+function lookupItem(text, actionLabel, action) {
+  const row = document.createElement("div");
+  row.className = "lookup-row";
+  const label = document.createElement("span");
+  label.textContent = text;
+  row.appendChild(label);
+  if (actionLabel && action) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "link";
+    button.textContent = actionLabel;
+    button.addEventListener("click", action);
+    row.appendChild(button);
+  }
+  return row;
+}
+
+function lookupSection(title, rows) {
+  const section = document.createElement("div");
+  section.className = "lookup-section";
+  const heading = document.createElement("h3");
+  heading.textContent = title;
+  section.appendChild(heading);
+  if (!rows.length) {
+    const note = document.createElement("p");
+    note.className = "subtle";
+    note.textContent = "No matches.";
+    section.appendChild(note);
+  } else {
+    rows.forEach((row) => section.appendChild(row));
+  }
+  return section;
+}
+
+function renderLookup(data) {
+  ui.lookupResults.replaceChildren();
+  const eventRows = data.events.map((event) =>
+    lookupItem(
+      "Event #" +
+        event.id +
+        " · " +
+        event.event +
+        " · " +
+        event.delivery +
+        " · " +
+        relative(event.received_at)
+    )
+  );
+  const deliveryRows = data.deliveries.map((delivery) =>
+    lookupItem(
+      "Delivery #" +
+        delivery.id +
+        " · " +
+        delivery.delivery +
+        " · " +
+        delivery.route_id +
+        " · " +
+        delivery.status +
+        " · " +
+        delivery.attempts +
+        " attempts",
+      "Resend",
+      () => resendDeliveryById(delivery.id)
+    )
+  );
+  const deadRows = data.dead_letters.map((letter) =>
+    lookupItem(
+      "Dead letter #" +
+        letter.id +
+        " · " +
+        letter.reason +
+        " · " +
+        letter.route_id +
+        " · event " +
+        letter.event_id +
+        " · " +
+        (letter.attempts || 0) +
+        " attempts",
+      "Open",
+      () => openDeadLetter(letter.id)
+    )
+  );
+  ui.lookupResults.appendChild(lookupSection("Events", eventRows));
+  ui.lookupResults.appendChild(lookupSection("Deliveries", deliveryRows));
+  ui.lookupResults.appendChild(lookupSection("Dead letters", deadRows));
+  const more =
+    data.offset > 0 ||
+    data.has_more.events ||
+    data.has_more.deliveries ||
+    data.has_more.dead_letters;
+  if (more) {
+    const pager = document.createElement("div");
+    pager.className = "lookup-pager";
+    if (data.offset > 0) {
+      const previous = document.createElement("button");
+      previous.type = "button";
+      previous.className = "link";
+      previous.textContent = "Previous";
+      previous.addEventListener("click", () => loadLookup(Math.max(0, data.offset - data.limit)));
+      pager.appendChild(previous);
+    }
+    if (data.has_more.events || data.has_more.deliveries || data.has_more.dead_letters) {
+      const next = document.createElement("button");
+      next.type = "button";
+      next.className = "link";
+      next.textContent = "Next";
+      next.addEventListener("click", () => loadLookup(data.offset + data.limit));
+      pager.appendChild(next);
+    }
+    ui.lookupResults.appendChild(pager);
+  }
+}
+
+async function resendDeliveryById(deliveryId) {
+  if (!window.confirm("Resend delivery #" + deliveryId + "?")) return;
+  try {
+    const result = await getJSON("/deliveries/" + deliveryId + "/resend", {
+      method: "POST",
+      headers: { "X-Requested-With": "switchyard" }
+    });
+    showBanner("Queued as delivery #" + result.delivery_id + ".");
+    await loadLookup(lookupOffset);
+  } catch (error) {
+    showBanner("Could not resend: " + error.message);
   }
 }
 
@@ -480,6 +633,12 @@ ui.dlqReason.addEventListener("change", () => {
 
 ui.drawerClose.addEventListener("click", closeDrawer);
 ui.replay.addEventListener("click", replay);
+ui.lookupForm.addEventListener("submit", (event) => {
+  event.preventDefault();
+  lookupText = ui.lookupQuery.value.trim();
+  lookupOffset = 0;
+  loadLookup(0);
+});
 document.addEventListener("keydown", (event) => {
   if (ui.drawer.hidden) return;
   if (event.key === "Escape") {

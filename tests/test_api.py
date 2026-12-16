@@ -310,6 +310,38 @@ def test_dlq_404s(tmp_path: Path) -> None:
     )
 
 
+def test_lookup_resend_and_rejected_webhook_counts(tmp_path: Path) -> None:
+    client, _ = make_client(tmp_path, lambda request: sink_response())
+    bad = client.post(
+        "/webhooks/github",
+        content=b'{"a": 1}',
+        headers={
+            "X-GitHub-Delivery": "d-1",
+            "X-GitHub-Event": "push",
+            "X-Hub-Signature-256": "sha256=bad",
+        },
+    )
+    assert bad.status_code == 401
+    stats = client.get("/ui/stats").json()
+    assert stats["rejections"]["total"] == 1
+    assert stats["rejections"]["reasons"] == {"signature": 1}
+
+    assert post(client, push_payload(), delivery="lookup-1").status_code == 202
+    found = client.get("/ui/lookup?q=lookup-1").json()
+    assert len(found["events"]) == 1
+    assert found["events"][0]["delivery"] == "lookup-1"
+    assert found["deliveries"]
+    delivery_id = found["deliveries"][0]["id"]
+    assert client.post(f"/deliveries/{delivery_id}/resend").status_code == 403
+    resent = client.post(
+        f"/deliveries/{delivery_id}/resend",
+        headers={"X-Requested-With": "switchyard"},
+    )
+    assert resent.status_code == 202
+    assert resent.json()["event_id"] == found["events"][0]["id"]
+    assert len(client.get("/ui/lookup?q=lookup-1").json()["deliveries"]) >= 2
+
+
 def test_replay_idempotency_key_reuses_the_delivery_and_records_history(tmp_path: Path) -> None:
     route = Route(
         id="push-sink",

@@ -6,7 +6,7 @@
 > routing, retries with backoff, and a dead-letter queue where every entry carries
 > the grouped validation report that stopped it.
 
-**Status: v0.9.0.** Milestones M1–M3 are built: signed GitHub ingest, routing,
+**Status: v0.10.0.** Milestones M1–M3 are built: signed GitHub ingest, routing,
 reliable delivery and the DLQ. The Assay validation stage (M8 in the Assay
 architecture) is wired through the HTTP API: a payload Assay rejects is dead-lettered
 with its report attached, so the queue answers *why* instead of *what*. The dashboard
@@ -20,9 +20,9 @@ The masthead toggle switches to a warm parchment day scheme and remembers the ch
 
 [![Switchyard walkthrough poster](docs/demo/switchyard-demo-poster.png)](docs/demo/switchyard-demo.mp4)
 
-[Play the 23-second captioned walkthrough](docs/demo/switchyard-demo.mp4). It shows a
-signed webhook, an Assay rejection in the DLQ, a delivery failure, and a successful
-replay against a real receiver. Details are in
+[Play the 26-second captioned walkthrough](docs/demo/switchyard-demo.mp4). It shows a
+signed webhook, an Assay rejection in the DLQ, a delivery failure, a successful replay
+and operator lookup against a real receiver. Details are in
 [docs/demo/README.md](docs/demo/README.md).
 
 ```text
@@ -256,6 +256,19 @@ for the same dead letter returns the existing delivery and `duplicate: true`; re
 it for a different dead letter returns 409. Replay history is stored and shown in the
 dead-letter drawer, including the current delivery status and attempt count. Omitting
 the key keeps the original behavior: each request creates a new delivery.
+
+### Operator lookup and resend
+
+`GET /ui/lookup?q=<text>&limit=20&offset=0` searches events, deliveries and dead
+letters by event id, delivery id, route, destination or reason and returns `has_more`
+per section. The dashboard Lookup panel uses it with previous/next paging. Each delivery
+row has a Resend action, backed by `POST /deliveries/{id}/resend`, which queues a fresh
+delivery using the stored destination and body. Resend requires the same
+`X-Requested-With` and same-origin checks as replay.
+
+Rejected webhook attempts are counted by reason (`signature`, `missing-delivery`,
+`invalid-json`, `unconfigured`). `GET /ui/rejections` returns the breakdown and the
+dashboard shows the total. The counters persist across restarts.
 
 ### Retention
 

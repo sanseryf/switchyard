@@ -142,6 +142,26 @@ def create_app(
             raise HTTPException(status_code=400, detail="unknown delivery status")
         return {"deliveries": database.recent_deliveries(_limit(limit), status)}
 
+    @app.get("/ui/lookup")
+    def ui_lookup(q: str = "", limit: int = 20, offset: int = 0) -> dict[str, Any]:
+        """Search events, deliveries and dead letters by id or identifier."""
+        if not q.strip():
+            return {
+                "query": "",
+                "limit": _limit(limit),
+                "offset": max(0, offset),
+                "events": [],
+                "deliveries": [],
+                "dead_letters": [],
+                "has_more": {"events": False, "deliveries": False, "dead_letters": False},
+            }
+        return database.lookup(q.strip(), limit=_limit(limit), offset=max(0, offset))
+
+    @app.get("/ui/rejections")
+    def ui_rejections() -> dict[str, Any]:
+        """Return rejected-webhook totals and counts by reason."""
+        return database.rejection_counts()
+
     @app.get("/ui/routes")
     def ui_routes() -> dict[str, Any]:
         """Return the loaded routes without secret values."""
@@ -163,6 +183,7 @@ def create_app(
     async def github_webhook(request: Request, background: BackgroundTasks) -> JSONResponse:
         """Verify, dedupe, route and persist a GitHub webhook."""
         if not webhook_secret:
+            database.reject("unconfigured", now=dispatch.now())
             raise HTTPException(
                 status_code=503,
                 detail=f"webhook secret is not configured (set {config.secret_env})",
@@ -170,19 +191,24 @@ def create_app(
         body = await _read_capped_body(request, config.max_body_bytes)
         signature = request.headers.get("X-Hub-Signature-256")
         if not verify_signature(webhook_secret, body, signature):
+            database.reject("signature", now=dispatch.now())
             raise HTTPException(status_code=401, detail="invalid signature")
         delivery = request.headers.get("X-GitHub-Delivery")
         if not delivery:
+            database.reject("missing-delivery", now=dispatch.now())
             raise HTTPException(status_code=400, detail="missing X-GitHub-Delivery")
         try:
             raw_body = body.decode("utf-8")
         except UnicodeDecodeError as exc:
+            database.reject("invalid-json", now=dispatch.now())
             raise HTTPException(status_code=400, detail="payload is not UTF-8 JSON") from exc
         try:
             payload = json.loads(raw_body.lstrip("\ufeff"))
         except json.JSONDecodeError as exc:
+            database.reject("invalid-json", now=dispatch.now())
             raise HTTPException(status_code=400, detail="payload is not valid JSON") from exc
         if not isinstance(payload, dict):
+            database.reject("invalid-json", now=dispatch.now())
             raise HTTPException(status_code=400, detail="payload must be a JSON object")
 
         existing = database.find_event(delivery)
@@ -268,6 +294,34 @@ def create_app(
             raise HTTPException(status_code=404, detail="dead letter not found")
         dead["replays"] = database.replays(dead_id)
         return dead
+
+    @app.post("/deliveries/{delivery_id}/resend", status_code=202)
+    def resend_delivery(
+        delivery_id: int,
+        request: Request,
+        background: BackgroundTasks,
+    ) -> dict[str, Any]:
+        """Create a fresh delivery from a stored delivery's destination and body."""
+        if request.headers.get("X-Requested-With") != "switchyard":
+            raise HTTPException(
+                status_code=403,
+                detail="resend requires the X-Requested-With: switchyard header",
+            )
+        origin = request.headers.get("origin")
+        if origin and urlsplit(origin).netloc != request.headers.get("host", ""):
+            raise HTTPException(status_code=403, detail="resend requires a same-origin request")
+        delivery = database.delivery(delivery_id)
+        if delivery is None:
+            raise HTTPException(status_code=404, detail="delivery not found")
+        new_delivery = database.resend(delivery_id, now=dispatch.now())
+        if new_delivery is None:
+            raise HTTPException(status_code=404, detail="delivery not found")
+        background.add_task(dispatch.deliver_event, delivery["event_id"])
+        return {
+            "resent": True,
+            "event_id": delivery["event_id"],
+            "delivery_id": new_delivery,
+        }
 
     @app.post("/dlq/{dead_id}/replay", status_code=202)
     def replay(

@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Any, TypeVar, cast
 from uuid import uuid4
 
-SCHEMA_VERSION = 7
+SCHEMA_VERSION = 8
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS events (
@@ -74,6 +74,11 @@ CREATE INDEX IF NOT EXISTS idx_replays_dead_letter ON replays(dead_letter_id, id
 CREATE TABLE IF NOT EXISTS worker_heartbeats (
     id INTEGER PRIMARY KEY CHECK (id = 1),
     updated_at REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS webhook_rejections (
+    reason TEXT PRIMARY KEY,
+    count INTEGER NOT NULL DEFAULT 0,
+    last_at REAL
 );
 """
 
@@ -776,6 +781,102 @@ class Store:
         ).fetchall()
         return [dict(row) for row in rows]
 
+    @_locked
+    def resend(self, delivery_id: int, *, now: float) -> int | None:
+        """Queue a fresh delivery from a stored delivery's body and destination."""
+        row = self.delivery(delivery_id)
+        if row is None:
+            return None
+        cursor = self._connection.execute(
+            "INSERT INTO deliveries "
+            "(event_id, route_id, destination, body, payload, status, attempts, next_attempt_at) "
+            "VALUES (?, ?, ?, ?, ?, 'pending', 0, ?)",
+            (
+                row["event_id"],
+                row["route_id"],
+                row["destination"],
+                row["body"],
+                row["payload"],
+                now,
+            ),
+        )
+        self._connection.commit()
+        return int(cursor.lastrowid or 0)
+
+    @_locked
+    def reject(self, reason: str, *, now: float) -> None:
+        """Count one rejected webhook by reason."""
+        with self._connection:
+            self._connection.execute(
+                "INSERT INTO webhook_rejections (reason, count, last_at) VALUES (?, 1, ?) "
+                "ON CONFLICT(reason) DO UPDATE SET "
+                "count = count + 1, last_at = excluded.last_at",
+                (reason, now),
+            )
+
+    @_locked
+    def rejection_counts(self) -> dict[str, Any]:
+        """Return rejected-webhook totals and per-reason counts."""
+        rows = self._connection.execute(
+            "SELECT reason, count, last_at FROM webhook_rejections ORDER BY reason"
+        ).fetchall()
+        total = sum(int(row["count"]) for row in rows)
+        return {
+            "total": total,
+            "reasons": {str(row["reason"]): int(row["count"]) for row in rows},
+            "last_at": {str(row["reason"]): row["last_at"] for row in rows},
+        }
+
+    @_locked
+    def lookup(
+        self,
+        query: str,
+        *,
+        limit: int = 20,
+        offset: int = 0,
+    ) -> dict[str, Any]:
+        """Search events, deliveries and dead letters by id, delivery, route or reason."""
+        needle = "%" + query.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+        cap = max(1, min(limit, 200)) + 1
+        events = self._connection.execute(
+            "SELECT id, delivery, event, received_at FROM events "
+            "WHERE delivery LIKE ? ESCAPE '\\' OR event LIKE ? ESCAPE '\\' "
+            "OR CAST(id AS TEXT) = ? ORDER BY id DESC LIMIT ? OFFSET ?",
+            (needle, needle, query, cap, max(0, offset)),
+        ).fetchall()
+        deliveries = self._connection.execute(
+            "SELECT d.id, d.event_id, d.route_id, d.destination, d.status, d.attempts, "
+            "d.last_error, d.next_attempt_at, e.event, e.delivery "
+            "FROM deliveries d JOIN events e ON e.id = d.event_id "
+            "WHERE e.delivery LIKE ? ESCAPE '\\' OR e.event LIKE ? ESCAPE '\\' "
+            "OR d.route_id LIKE ? ESCAPE '\\' OR d.destination LIKE ? ESCAPE '\\' "
+            "OR CAST(d.id AS TEXT) = ? ORDER BY d.id DESC LIMIT ? OFFSET ?",
+            (needle, needle, needle, needle, query, cap, max(0, offset)),
+        ).fetchall()
+        dead_letters = self._connection.execute(
+            "SELECT dl.id, dl.reason, dl.route_id, dl.event_id, dl.destination, dl.error, "
+            "dl.attempts, dl.group_count, dl.error_count, dl.created_at "
+            "FROM dead_letters dl LEFT JOIN events e ON e.id = dl.event_id "
+            "WHERE dl.route_id LIKE ? ESCAPE '\\' OR dl.reason LIKE ? ESCAPE '\\' "
+            "OR dl.destination LIKE ? ESCAPE '\\' OR e.delivery LIKE ? ESCAPE '\\' "
+            "OR CAST(dl.event_id AS TEXT) = ? OR CAST(dl.id AS TEXT) = ? "
+            "ORDER BY dl.id DESC LIMIT ? OFFSET ?",
+            (needle, needle, needle, needle, query, query, cap, max(0, offset)),
+        ).fetchall()
+        return {
+            "query": query,
+            "limit": cap - 1,
+            "offset": max(0, offset),
+            "events": [dict(row) for row in events[: cap - 1]],
+            "deliveries": [dict(row) for row in deliveries[: cap - 1]],
+            "dead_letters": [dict(row) for row in dead_letters[: cap - 1]],
+            "has_more": {
+                "events": len(events) > cap - 1,
+                "deliveries": len(deliveries) > cap - 1,
+                "dead_letters": len(dead_letters) > cap - 1,
+            },
+        }
+
     # ------------------------------------------------------------------ dashboard
 
     @_locked
@@ -797,6 +898,7 @@ class Store:
             "deliveries": deliveries,
             "dead_letters": int(dead),
             "oldest_pending_at": oldest,
+            "rejections": self.rejection_counts(),
         }
 
     @_locked

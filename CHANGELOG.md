@@ -4,6 +4,18 @@ All notable changes to Switchyard are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [0.10.0] - 2026-12-16
+
+### Added
+
+- Operator lookup API and dashboard panel: search events, deliveries and dead letters
+  by event id, delivery id, route, destination or reason, with previous/next paging.
+- Explicit resend for a stored delivery from the API and the lookup panel.
+- Rejected-webhook diagnostics: signature, missing-delivery and invalid-JSON failures
+  are counted by reason; the dashboard shows the total and `/ui/rejections` returns the
+  breakdown.
+- Browser smoke now covers lookup and rejected counts in addition to focus and dialog.
+
 ## [0.9.0] - 2026-12-16
 
 ### Added

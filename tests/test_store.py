@@ -250,7 +250,7 @@ def test_concurrent_startup_on_an_old_schema_is_serialized(tmp_path: Path) -> No
         }
         assert {"claimed_until", "claim_token"} <= columns
         version = reopened._connection.execute("PRAGMA user_version").fetchone()[0]
-        assert version == 7
+        assert version == 8
 
 
 def test_recent_events_count_distinct_routes_not_replay_rows(tmp_path: Path) -> None:
@@ -261,6 +261,35 @@ def test_recent_events_count_distinct_routes_not_replay_rows(tmp_path: Path) -> 
         store.add_delivery(event_id, "r", "http://a.test/", "{}", {"a": 1}, now=20.0)
         event = store.recent_events(10)[0]
         assert event["routes"] == 1
+
+
+def test_lookup_resend_and_rejection_counts(tmp_path: Path) -> None:
+    with Store(tmp_path / "db.sqlite") as store:
+        event_id, _ = store.add_event("d-1", "push", {"a": 1}, raw_body='{"a": 1}')
+        delivery_id = store.add_delivery(event_id, "r", "http://a.test/", "{}", {"a": 1}, now=10.0)
+        found = store.lookup("d-1")
+        assert [row["id"] for row in found["events"]] == [event_id]
+        assert [row["id"] for row in found["deliveries"]] == [delivery_id]
+        assert found["has_more"] == {"events": False, "deliveries": False, "dead_letters": False}
+        resent = store.resend(delivery_id, now=20.0)
+        assert resent is not None
+        assert len(store.lookup("d-1")["deliveries"]) == 2
+        store.reject("signature", now=1.0)
+        store.reject("signature", now=2.0)
+        store.reject("invalid-json", now=3.0)
+        counts = store.rejection_counts()
+        assert counts["total"] == 3
+        assert counts["reasons"] == {"invalid-json": 1, "signature": 2}
+        dead_event, _ = store.add_event("d-dead", "push", {"a": 2})
+        dead_delivery = store.add_delivery(
+            dead_event, "r", "http://a.test/", "{}", {"a": 2}, now=10.0
+        )
+        dead_row = store.delivery(dead_delivery)
+        assert dead_row is not None
+        store.mark_dead(dead_row, reason="delivery", error="down", now=11.0)
+        found_dead = store.lookup("d-dead")
+        assert len(found_dead["dead_letters"]) == 1
+        assert found_dead["dead_letters"][0]["reason"] == "delivery"
 
 
 def test_prune_keeps_pending_and_dead_history_by_default(tmp_path: Path) -> None:

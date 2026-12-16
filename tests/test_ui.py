@@ -55,6 +55,9 @@ def test_dashboard_shell(ui) -> None:
     assert 'id="stat-events"' in page
     assert 'id="dlq-body"' in page
     assert 'id="dlq-reason"' in page
+    assert 'id="lookup-form"' in page
+    assert 'id="lookup-results"' in page
+    assert 'id="stat-rejected"' in page
     assert 'id="theme-toggle"' in page
     assert 'name="theme-color"' in page
     assert 'role="dialog"' in page
@@ -77,6 +80,8 @@ def test_static_assets(ui) -> None:
     assert "drawerTriggerKey" in script.text
     assert "window.confirm" in script.text
     assert "replay-history" in script.text
+    assert "/ui/lookup" in script.text
+    assert "/resend" in script.text
     font = client.get("/static/fonts/inter-latin.woff2")
     assert font.status_code == 200
     assert font.content[:4] == b"wOF2"
