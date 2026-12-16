@@ -6,7 +6,7 @@
 > routing, retries with backoff, and a dead-letter queue where every entry carries
 > the grouped validation report that stopped it.
 
-**Status: v0.6.2.** Milestones M1–M3 are built: signed GitHub ingest, routing,
+**Status: v0.7.0.** Milestones M1–M3 are built: signed GitHub ingest, routing,
 reliable delivery and the DLQ. The Assay validation stage (M8 in the Assay
 architecture) is wired through the HTTP API: a payload Assay rejects is dead-lettered
 with its report attached, so the queue answers *why* instead of *what*. The dashboard
@@ -177,8 +177,8 @@ Top-level options in the route file:
 
 Each route also accepts `headers` for destination authentication. Header values may use
 `${ENV}` placeholders; a missing variable, control character or non-ASCII value fails at
-startup. `GET /health` checks the schema, a write lock and SQLite `quick_check`, returning
-503 when the database is unusable.
+startup. `GET /health` checks the schema and a short write lock, returning 503 when the
+database is unusable.
 
 Transform expressions must be dotted paths; malformed expressions, invalid destinations,
 invalid schemas and external schema references fail at startup. A route's `assay` block
@@ -269,9 +269,9 @@ Python 3.11 and 3.12.
 
 - **At-least-once delivery.** A destination must dedupe on `delivery` if it matters; the
   retry after a timeout can genuinely repeat a request that succeeded.
-- **Single worker is the supported topology.** Atomic claims make a second dispatcher safe,
-  but SQLite and one worker are deliberate for v0.1; a claim lease is the recovery path,
-  not a distributed lock.
+- **Single worker is the supported topology.** Claim tokens and leases make a second
+  dispatcher safe, but SQLite and one worker are deliberate for this design; a claim
+  lease is the recovery path, not a distributed scheduler.
 - **Transform is path extraction**, not a template language.
 - **GitHub signatures only.** Other providers sign differently; adding one is a function
   in `security.py` and a header name in the ingest route.

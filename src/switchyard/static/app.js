@@ -25,6 +25,7 @@ const ui = {
 let currentDeadLetter = null;
 let refreshTimer = null;
 let busy = false;
+let detailRequest = 0;
 
 function cell(text, className) {
   const td = document.createElement("td");
@@ -323,6 +324,8 @@ function preBlock(title, text) {
 }
 
 async function openDeadLetter(id) {
+  const requestId = ++detailRequest;
+  currentDeadLetter = null;
   ui.drawer.hidden = false;
   ui.drawerTitle.textContent = "Dead letter #" + id;
   ui.drawerBody.replaceChildren();
@@ -330,11 +333,14 @@ async function openDeadLetter(id) {
   ui.replay.disabled = true;
   try {
     const letter = await getJSON("/dlq/" + id);
+    if (requestId !== detailRequest) return;
     currentDeadLetter = letter;
     const meta = document.createElement("dl");
     meta.className = "meta";
     meta.append(
       metaItem("Reason", letter.reason),
+      metaItem("Error", letter.error || "none"),
+      metaItem("Attempts", letter.attempts ?? 0),
       metaItem("Route", letter.route_id),
       metaItem("Event", letter.event_id),
       metaItem("Destination", letter.destination),
@@ -347,11 +353,13 @@ async function openDeadLetter(id) {
     ui.drawerStatus.textContent = "";
     ui.replay.disabled = false;
   } catch (error) {
+    if (requestId !== detailRequest) return;
     ui.drawerStatus.textContent = "Could not load: " + error.message;
   }
 }
 
 function closeDrawer() {
+  detailRequest += 1;
   ui.drawer.hidden = true;
   currentDeadLetter = null;
   ui.replay.disabled = false;

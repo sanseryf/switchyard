@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import sqlite3
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -156,3 +157,97 @@ def test_dead_letter_summary_counts_can_be_backfilled(tmp_path: Path) -> None:
         summary = store.dead_letter_summaries()[0]
         assert summary["group_count"] == 1
         assert summary["error_count"] == 2
+
+
+def test_stale_claim_token_cannot_overwrite_a_newer_attempt(tmp_path: Path) -> None:
+    with Store(tmp_path / "db.sqlite") as store:
+        event_id, _ = store.add_event("d-1", "push", {"a": 1})
+        store.add_delivery(event_id, "route", "http://a.test/", "{}", {"a": 1}, now=100.0)
+        first = store.claim_due(100.0, lease_seconds=30.0)
+        second = store.claim_due(131.0, lease_seconds=30.0)
+        assert len(first) == 1
+        assert len(second) == 1
+        assert store.mark_delivered(first[0]["id"], claim_token=first[0]["claim_token"]) is False
+        assert store.mark_delivered(second[0]["id"], claim_token=second[0]["claim_token"]) is True
+        assert store.delivery(first[0]["id"])["status"] == "delivered"
+
+
+def test_reopening_a_v060_database_backfills_summary_counts(tmp_path: Path) -> None:
+    path = tmp_path / "db.sqlite"
+    with Store(path) as store:
+        _event_id, _ = store.add_event_with_deliveries(
+            "d-1",
+            "push",
+            {"a": 1},
+            [("route", "http://a.test/", "{}")],
+            now=100.0,
+        )
+        row = store.due_deliveries(100.0)[0]
+        store.mark_dead(
+            row,
+            reason="validation",
+            error="bad",
+            report={"groups": [{"path": "a"}], "errors": 2},
+            now=101.0,
+        )
+        store._connection.execute("UPDATE dead_letters SET group_count = 0, error_count = 0")
+        store._connection.execute("PRAGMA user_version = 0")
+        store._connection.commit()
+    with Store(path) as reopened:
+        summary = reopened.dead_letter_summaries()[0]
+        assert summary["group_count"] == 1
+        assert summary["error_count"] == 2
+
+
+def test_concurrent_startup_on_an_old_schema_is_serialized(tmp_path: Path) -> None:
+    old_schema = """
+    CREATE TABLE events (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        delivery TEXT NOT NULL UNIQUE,
+        event TEXT NOT NULL,
+        payload TEXT NOT NULL,
+        received_at REAL NOT NULL
+    );
+    CREATE TABLE deliveries (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        event_id INTEGER NOT NULL,
+        route_id TEXT NOT NULL,
+        destination TEXT NOT NULL,
+        body TEXT NOT NULL,
+        payload TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'pending',
+        attempts INTEGER NOT NULL DEFAULT 0,
+        next_attempt_at REAL NOT NULL,
+        last_error TEXT
+    );
+    CREATE TABLE dead_letters (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        delivery_id INTEGER NOT NULL,
+        event_id INTEGER NOT NULL,
+        route_id TEXT NOT NULL,
+        destination TEXT NOT NULL,
+        reason TEXT NOT NULL,
+        body TEXT NOT NULL,
+        payload TEXT NOT NULL,
+        report TEXT,
+        created_at REAL NOT NULL
+    );
+    """
+    path = tmp_path / "old.sqlite"
+    connection = sqlite3.connect(path)
+    connection.executescript(old_schema)
+    connection.commit()
+    connection.close()
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        stores = list(pool.map(lambda _: Store(path), range(8)))
+    for store in stores:
+        store.close()
+    with Store(path) as reopened:
+        columns = {
+            str(row["name"])
+            for row in reopened._connection.execute("PRAGMA table_info(deliveries)")
+        }
+        assert {"claimed_until", "claim_token"} <= columns
+        version = reopened._connection.execute("PRAGMA user_version").fetchone()[0]
+        assert version == 4

@@ -81,8 +81,11 @@ def worker(
             if any(counts.values()):
                 typer.echo(json.dumps(counts, sort_keys=True))
             if once:
-                break
-            time.sleep(settings.poll_interval_seconds)
+                if not any(counts.values()):
+                    break
+                continue
+            if not any(counts.values()):
+                time.sleep(settings.poll_interval_seconds)
 
 
 @app.command("dlq")

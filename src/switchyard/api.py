@@ -132,11 +132,29 @@ def create_app(
 
         existing = database.find_event(delivery)
         event = request.headers.get("X-GitHub-Event", "unknown")
-        routes = matching_routes(config, event, payload)
+        stored = database.event(existing) if existing is not None else None
+        if stored is not None:
+            if stored["event"] != event:
+                raise HTTPException(
+                    status_code=409,
+                    detail="delivery id was already accepted for a different event",
+                )
+            stored_payload = json.loads(stored["payload"])
+            if stored_payload != payload:
+                raise HTTPException(
+                    status_code=409,
+                    detail="delivery id was already accepted with a different payload",
+                )
+            route_event = str(stored["event"])
+            route_payload = stored_payload
+        else:
+            route_event = event
+            route_payload = payload
+        routes = matching_routes(config, route_event, route_payload)
         prepared: list[tuple[str, str, str]] = []
         for route in routes:
             try:
-                body_text = build_body(route, event, delivery, payload)
+                body_text = build_body(route, route_event, delivery, route_payload)
             except RoutingError as exc:
                 # An already accepted event must still answer as a duplicate even if
                 # the route config broke later; a new event must not be swallowed.
@@ -149,17 +167,17 @@ def create_app(
             repaired = database.add_missing_deliveries(
                 existing,
                 prepared,
-                payload=payload,
+                payload=route_payload,
                 now=dispatch.now(),
             )
             if repaired:
                 background.add_task(dispatch.deliver_event, existing)
-            return _duplicate_response(existing)
+            return _duplicate_response(existing, deliveries=repaired)
 
         event_id, duplicate = database.add_event_with_deliveries(
             delivery,
-            event,
-            payload,
+            route_event,
+            route_payload,
             prepared,
             now=dispatch.now(),
         )
@@ -233,9 +251,9 @@ async def _read_capped_body(request: Request, max_bytes: int) -> bytes:
     return b"".join(chunks)
 
 
-def _duplicate_response(event_id: int) -> JSONResponse:
+def _duplicate_response(event_id: int, *, deliveries: int = 0) -> JSONResponse:
     """The idempotent answer GitHub expects when a delivery id is replayed."""
     return JSONResponse(
         status_code=200,
-        content={"duplicate": True, "event_id": event_id, "deliveries": 0},
+        content={"duplicate": True, "event_id": event_id, "deliveries": deliveries},
     )

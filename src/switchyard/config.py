@@ -50,6 +50,18 @@ class AssayStage(BaseModel):
             raise ValueError("assay schema must not be empty")
         return value
 
+    @field_validator("url")
+    @classmethod
+    def _valid_url(cls, value: str) -> str:
+        """Reject Assay URLs that are not http(s) before a delivery tries them."""
+        try:
+            parsed = urlsplit(value)
+        except ValueError as exc:
+            raise ValueError(f"assay url {value!r} is not a valid URL") from exc
+        if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+            raise ValueError(f"assay url {value!r} must be an http(s) URL with a host")
+        return value
+
     @model_validator(mode="after")
     def _one_schema_source(self) -> AssayStage:
         """Reject ``schema`` and ``schema_path`` together so the source is unambiguous."""

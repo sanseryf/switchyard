@@ -31,7 +31,7 @@ def write_config(tmp_path: Path) -> Path:
 def test_version() -> None:
     result = runner.invoke(app, ["--version"])
     assert result.exit_code == 0
-    assert "switchyard 0.6.2" in result.output
+    assert "switchyard 0.7.0" in result.output
 
 
 def test_routes_are_listed(tmp_path: Path) -> None:
@@ -44,6 +44,37 @@ def test_routes_are_listed(tmp_path: Path) -> None:
 def test_worker_once_with_nothing_due(tmp_path: Path) -> None:
     result = runner.invoke(app, ["worker", "--config", str(write_config(tmp_path)), "--once"])
     assert result.exit_code == 0
+
+
+def test_worker_once_drains_more_than_one_batch(tmp_path: Path) -> None:
+    config_path = tmp_path / "routes.yaml"
+    config_path.write_text(
+        """
+        database: state.db
+        routes:
+          - id: push-sink
+            event: push
+            destination: http://127.0.0.1:9/hook
+            retries: 0
+        """,
+        encoding="utf-8",
+    )
+    with Store(tmp_path / "state.db") as store:
+        event_id, _ = store.add_event("d-1", "push", {"a": 1})
+        for index in range(51):
+            store.add_delivery(
+                event_id,
+                "push-sink",
+                "http://127.0.0.1:9/hook",
+                "{}",
+                {"a": index},
+                now=1.0,
+            )
+    result = runner.invoke(app, ["worker", "--config", str(config_path), "--once"])
+    assert result.exit_code == 0
+    with Store(tmp_path / "state.db") as store:
+        assert store.pending_for_event(event_id) == []
+        assert len(store.dead_letters()) == 51
 
 
 def test_dlq_lists_and_replay_reports(tmp_path: Path) -> None:

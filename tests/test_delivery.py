@@ -137,6 +137,58 @@ def test_assay_outage_is_retried_then_dead_lettered(tmp_path: Path, clock) -> No
     assert dead["reason"] == "assay-error"
 
 
+def test_wrong_assay_response_fails_closed(tmp_path: Path, clock) -> None:
+    calls = {"destinations": 0}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "assay.test":
+            return httpx.Response(200, json={"status": "ok", "version": "1.7.0"})
+        calls["destinations"] += 1
+        return sink_response()
+
+    route = Route(
+        id="validated",
+        event="push",
+        destination="http://sink.test/hook",
+        assay={"url": "http://assay.test/assay", "schema": {"type": "object"}},
+        retries=0,
+    )
+    config = make_config(tmp_path, routes=[route])
+    cfg, store, dispatcher = build(tmp_path, handler, clock, config)
+    queue(store, cfg)
+    assert dispatcher.deliver_pending() == {"dead": 1}
+    assert calls["destinations"] == 0
+    dead = store.dead_letters()[0]
+    assert dead["reason"] == "assay-error"
+    assert "not an Assay report" in dead["error"]
+
+
+def test_assay_400_is_permanent_and_not_retried(tmp_path: Path, clock) -> None:
+    calls = {"assay": 0, "destinations": 0}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "assay.test":
+            calls["assay"] += 1
+            return httpx.Response(400, json={"detail": "unresolved schema reference"})
+        calls["destinations"] += 1
+        return sink_response()
+
+    route = Route(
+        id="validated",
+        event="push",
+        destination="http://sink.test/hook",
+        assay={"url": "http://assay.test/assay", "schema": {"type": "object"}},
+        retries=3,
+    )
+    config = make_config(tmp_path, routes=[route])
+    cfg, store, dispatcher = build(tmp_path, handler, clock, config)
+    queue(store, cfg)
+    assert dispatcher.deliver_pending() == {"dead": 1}
+    assert calls["assay"] == 1
+    assert calls["destinations"] == 0
+    assert "HTTP 400" in store.dead_letters()[0]["error"]
+
+
 def test_deliver_event_does_not_pull_forward_a_backoff_row(tmp_path: Path, clock) -> None:
     calls = {"n": 0}
 

@@ -1,0 +1,53 @@
+# Switchyard agent instructions
+
+This repository is Switchyard, a signed GitHub webhook router with dedupe, reliable
+delivery, a SQLite queue and a self-explaining DLQ. Assay is its sibling service in
+`../assay`.
+
+## Commands
+
+```powershell
+uv sync --extra dev
+uv run ruff format --check .
+uv run ruff check .
+uv run mypy
+uv run pytest
+```
+
+- Tests use mocked HTTP transports and a fixed clock. Never call live GitHub, Jira,
+  Assay or destinations from tests.
+- `Dockerfile` installs from `uv.lock`; CI pins uv and GitHub Actions. Do not replace
+  that with an unpinned `pip install .`.
+- Release only when the full suite, format, lint, mypy and Docker build are clean and
+  README/deploy docs, changelog and version metadata agree.
+
+## Invariants and landmines
+
+- Ingest accepts an event and all its route deliveries in one transaction. A GitHub
+  retry must not lose work; duplicate repair must use the stored event type and payload.
+- Every delivery attempt is claimed with a lease and a `claim_token`. Completion,
+  retry and dead-letter writes must check the token. Never bypass the claim guard.
+- Delivery is at-least-once. Destinations dedupe on the stable `delivery` id. Keep the
+  README limitation truthful.
+- Schema upgrades run under one write lock using `PRAGMA user_version`. New columns
+  need an idempotent migration plus old-schema and concurrent-startup tests.
+- `/health` must be cheap. Do not put `PRAGMA quick_check` in the hot path.
+- Assay validation is fail-closed: only a well-formed Assay report with integer
+  `errors`, `warnings` and a `groups` list can pass. Invalid 4xx responses are permanent.
+- Replay uses the stored destination and body; changing a route must not silently
+  redirect old dead letters. Replay requires `X-Requested-With: switchyard`.
+- The dashboard has no built-in authentication. Keep it private and do not expose
+  credentials through `/ui/routes`.
+- Do not commit secrets, tokens or production infrastructure values.
+
+## Review and implementation protocol
+
+- Read [docs/FINDINGS.md](docs/FINDINGS.md) before a new review. Findings have IDs and
+  statuses; do not re-report fixed items without a regression reproduction.
+- Review mode is read-only for tracked files. Put probes and generated data under the
+  workspace `_scratch/` directory. Implementation mode changes one issue-sized area at
+  a time and adds a regression test.
+- Report findings with file:line evidence, a concrete failure mode, a suggested fix,
+  confidence and effort. Prefer measured evidence over speculation.
+- Keep the README's guarantees, `docs/MODULES.md`, CHANGELOG and version numbers in sync
+  with the code.

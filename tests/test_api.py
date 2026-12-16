@@ -311,4 +311,19 @@ def test_duplicate_retry_repairs_missing_route_deliveries(tmp_path: Path) -> Non
     response = post(client, payload, delivery="d-repair")
     assert response.status_code == 200
     assert response.json()["duplicate"] is True
+    assert response.json()["deliveries"] == 1
     assert len(store.recent_deliveries()) == 2
+
+
+def test_duplicate_with_different_event_header_is_rejected(tmp_path: Path) -> None:
+    client, _ = make_client(tmp_path, lambda request: sink_response())
+    assert post(client, push_payload(), delivery="d-1").status_code == 202
+    response = post(client, push_payload(), delivery="d-1", event="issues")
+    assert response.status_code == 409
+
+
+def test_duplicate_with_different_payload_is_rejected(tmp_path: Path) -> None:
+    client, _ = make_client(tmp_path, lambda request: sink_response())
+    assert post(client, push_payload(), delivery="d-1").status_code == 202
+    response = post(client, push_payload(ref="refs/heads/other"), delivery="d-1")
+    assert response.status_code == 409

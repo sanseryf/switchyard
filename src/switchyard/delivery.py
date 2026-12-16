@@ -21,7 +21,7 @@ import httpx
 from .config import Config, Route
 from .routing import RoutingError, build_body
 from .store import Store
-from .validator import AssayError, AssayValidator
+from .validator import AssayError, AssayPermanentError, AssayValidator
 
 MAX_BACKOFF_SECONDS = 300.0
 
@@ -56,22 +56,30 @@ class Dispatcher:
         return self._clock()
 
     def deliver_pending(self, limit: int = 50) -> Counts:
-        """Lease and attempt due deliveries, up to limit, and count the outcomes."""
+        """Lease and attempt due deliveries one at a time, refreshing the lease."""
         counts: Counter[str] = Counter()
-        for delivery in self.store.claim_due(self._clock(), limit):
+        for _ in range(max(0, limit)):
+            rows = self.store.claim_due(self._clock(), limit=1)
+            if not rows:
+                break
+            delivery = rows[0]
             result = self._safe_deliver(delivery)
             counts[result] += 1
             self._emit(delivery, result)
         return dict(counts)
 
     def deliver_event(self, event_id: int) -> Counts:
-        """Deliver only the due pending rows for an event.
+        """Deliver only the due pending rows for an event, one lease at a time.
 
         Called by the ingest background task and by replay. The row claim keeps the
         serving process and the worker from delivering the same attempt.
         """
         counts: Counter[str] = Counter()
-        for delivery in self.store.claim_event(event_id, self._clock()):
+        while True:
+            rows = self.store.claim_event(event_id, self._clock(), limit=1)
+            if not rows:
+                break
+            delivery = rows[0]
             result = self._safe_deliver(delivery)
             counts[result] += 1
             self._emit(delivery, result)
@@ -86,8 +94,11 @@ class Dispatcher:
         except Exception as exc:
             route = self._route(delivery["route_id"])
             if route is None:
-                self._dead(delivery, "route", "route is no longer configured")
-                return "dead"
+                return (
+                    "dead"
+                    if self._dead(delivery, "route", "route is no longer configured")
+                    else "stale"
+                )
             return self._retry(
                 delivery,
                 route,
@@ -112,23 +123,30 @@ class Dispatcher:
         """Validate, deliver and classify one delivery."""
         route = self._route(delivery["route_id"])
         if route is None:
-            self._dead(delivery, "route", "route is no longer configured")
-            return "dead"
+            return (
+                "dead"
+                if self._dead(delivery, "route", "route is no longer configured")
+                else "stale"
+            )
 
         payload = json.loads(delivery["payload"])
         if route.assay is not None:
             try:
                 report = self.validator.validate(route.assay, payload)
+            except AssayPermanentError as exc:
+                dead = self._dead(delivery, "assay-error", str(exc), attempts=0)
+                return "dead" if dead else "stale"
             except AssayError as exc:
                 return self._retry(delivery, route, str(exc), reason="assay-error")
             if self.validator.should_fail(route.assay, report):
-                self._dead(
+                dead = self._dead(
                     delivery,
                     "validation",
                     "assay rejected the payload",
                     report=report,
+                    attempts=0,
                 )
-                return "dead"
+                return "dead" if dead else "stale"
 
         try:
             headers = {"content-type": "application/json"}
@@ -149,8 +167,9 @@ class Dispatcher:
             )
 
         if 200 <= response.status_code < 300:
-            self.store.mark_delivered(delivery["id"])
-            return "delivered"
+            if self.store.mark_delivered(delivery["id"], claim_token=delivery.get("claim_token")):
+                return "delivered"
+            return "stale"
         return self._retry(
             delivery, route, f"destination returned HTTP {response.status_code}", reason="delivery"
         )
@@ -166,16 +185,18 @@ class Dispatcher:
         """Increment attempts and either reschedule or dead-letter."""
         attempts = int(delivery["attempts"]) + 1
         if attempts > route.retries:
-            self._dead(delivery, reason, error)
-            return "dead"
+            dead = self._dead(delivery, reason, error, attempts=attempts)
+            return "dead" if dead else "stale"
         delay = min(MAX_BACKOFF_SECONDS, self.config.backoff_seconds * 2 ** (attempts - 1))
-        self.store.reschedule(
+        if self.store.reschedule(
             delivery["id"],
             attempts=attempts,
             next_attempt_at=self._clock() + delay,
             error=error,
-        )
-        return "retried"
+            claim_token=delivery.get("claim_token"),
+        ):
+            return "retried"
+        return "stale"
 
     def _dead(
         self,
@@ -184,9 +205,19 @@ class Dispatcher:
         error: str,
         *,
         report: dict[str, Any] | None = None,
-    ) -> None:
-        """Write a dead letter with its reason and report."""
-        self.store.mark_dead(delivery, reason=reason, error=error, report=report, now=self._clock())
+        attempts: int | None = None,
+    ) -> bool:
+        """Write a dead letter with its reason and report if the claim is still owned."""
+        dead_id = self.store.mark_dead(
+            delivery,
+            reason=reason,
+            error=error,
+            report=report,
+            attempts=attempts,
+            claim_token=delivery.get("claim_token"),
+            now=self._clock(),
+        )
+        return dead_id is not None
 
     def _route(self, route_id: str) -> Route | None:
         """Return the current route for a delivery's route_id."""

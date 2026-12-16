@@ -69,8 +69,9 @@ must run with the same route file and the same database path.
 
 ## Health
 
-`GET /health` checks that the SQLite schema exists, can take a write lock and passes
-`PRAGMA quick_check(1)`. It returns 503 when the database is missing, read-only or
-corrupt. The worker logs one JSON object per delivery outcome (`delivery_id`, `event_id`,
-`route_id`, `result`) and an aggregate count line, so `journalctl -u
+`GET /health` checks that the SQLite schema exists and can take a write lock. It returns
+503 when the database is missing, read-only or locked; run a full `PRAGMA quick_check`
+from an explicit maintenance action instead of every probe. The worker logs one JSON
+object per delivery outcome (`delivery_id`, `event_id`, `route_id`, `result`) and an
+aggregate count line, so `journalctl -u
 switchyard-worker` is the retry history.

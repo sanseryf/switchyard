@@ -4,6 +4,43 @@ All notable changes to Switchyard are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [0.7.0] - 2026-12-16
+
+### Reliability
+
+- Delivery claims are fenced with a per-claim token; the worker claims one row at a
+  time, renewing leases naturally, and completion, retry and dead-letter updates check
+  the token so a stale claimant cannot overwrite a newer result.
+- The worker drains continuously while full batches exist; `--once` drains the whole
+  due queue instead of stopping after 50 rows.
+- Schema creation and additive migrations run under one write lock with
+  `PRAGMA user_version`; old databases get a one-time idempotent backfill of summary
+  counts, errors and attempts. Concurrent startup is serialized.
+- Dead letters now store the final error and attempt count; legacy rows are backfilled.
+- Duplicate repair is atomic, returns the actual repair count, uses the stored event
+  type and payload, and rejects changed event headers or bodies under the same delivery
+  id.
+
+### Validation and health
+
+- Assay stage URLs are validated at startup. Assay responses must be real reports with
+  integer counts and a groups list; permanent 4xx responses dead-letter immediately
+  instead of retrying.
+- `/health` is cheap again: it checks the schema and takes a short write lock, without a
+  full `PRAGMA quick_check` on every request.
+- Worker errors are contained per delivery and unexpected exceptions are retried.
+
+### UI
+
+- Dead-letter detail loads ignore stale responses and closing the drawer cancels the
+  active load, so Replay cannot target a different letter than the one displayed.
+- The drawer now shows the final error and attempt count.
+
+### Project layer
+
+- Added `AGENTS.md` and [docs/FINDINGS.md](docs/FINDINGS.md), and documented the current
+  claim, migration and validation invariants.
+
 ## [0.6.2] - 2026-12-16
 
 ### Fixed

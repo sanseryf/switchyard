@@ -289,6 +289,23 @@ def test_destination_must_be_an_http_url(tmp_path: Path) -> None:
         )
 
 
+def test_assay_url_must_be_an_http_url(tmp_path: Path) -> None:
+    with pytest.raises(ConfigError, match="invalid routes"):
+        load_config(
+            write(
+                tmp_path,
+                """
+                routes:
+                  - id: r
+                    destination: http://a.test/
+                    assay:
+                      url: file:///etc/passwd
+                      schema: {type: object}
+                """,
+            )
+        )
+
+
 def test_schema_path_must_be_a_valid_self_contained_schema(tmp_path: Path) -> None:
     (tmp_path / "schema.json").write_text('{"type": "banana"}', encoding="utf-8")
     with pytest.raises(ConfigError, match="Draft 2020-12"):

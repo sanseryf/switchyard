@@ -13,6 +13,10 @@ class AssayError(Exception):
     """Assay could not produce a report: treat it as a transient delivery failure."""
 
 
+class AssayPermanentError(AssayError):
+    """Assay rejected the request itself; retrying the same payload cannot help."""
+
+
 class AssayValidator:
     """Call Assay's single-payload endpoint and interpret its report."""
 
@@ -26,20 +30,36 @@ class AssayValidator:
         self._client = client or httpx.Client(transport=transport)
 
     def validate(self, stage: AssayStage, payload: dict[str, Any]) -> dict[str, Any]:
-        """POST one payload and schema to Assay."""
+        """POST one payload and schema to Assay, failing closed on an invalid report."""
         body = {"payload": payload, "schema": stage.schema_ or {}}
         try:
             response = self._client.post(stage.url, json=body, timeout=stage.timeout_seconds)
         except httpx.HTTPError as exc:
             raise AssayError(f"assay unavailable: {exc}") from exc
-        if response.status_code != 200:
+        if response.status_code in {408, 409, 425, 429} or response.status_code >= 500:
             raise AssayError(f"assay returned HTTP {response.status_code}")
+        if response.status_code != 200:
+            detail = response.text.strip().replace("\n", " ")[:300]
+            suffix = f": {detail}" if detail else ""
+            raise AssayPermanentError(f"assay returned HTTP {response.status_code}{suffix}")
         try:
             report = response.json()
         except ValueError as exc:
             raise AssayError("assay returned invalid JSON") from exc
         if not isinstance(report, dict):
             raise AssayError("assay returned an unexpected report")
+        errors = report.get("errors")
+        warnings = report.get("warnings")
+        if (
+            not isinstance(errors, int)
+            or isinstance(errors, bool)
+            or not isinstance(warnings, int)
+            or isinstance(warnings, bool)
+            or errors < 0
+            or warnings < 0
+            or not isinstance(report.get("groups"), list)
+        ):
+            raise AssayError("assay returned a JSON object that is not an Assay report")
         return report
 
     @staticmethod

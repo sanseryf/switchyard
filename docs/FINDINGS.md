@@ -1,0 +1,39 @@
+# Switchyard findings ledger
+
+This ledger is the durable record of review findings. New reviews add IDs and evidence;
+fixed items keep their ID and move to Fixed so they are not re-reported without a
+regression. Current release: 0.7.0.
+
+## Fixed in 0.7.0
+
+| ID | Severity | Finding | Evidence / regression test |
+| --- | --- | --- | --- |
+| SW-001 | High | Lease expiry allowed a stale claimant to overwrite a newer delivery or dead-letter it. | Claims carry a `claim_token`; completion/retry/dead-letter updates require the current token. One-row claims and immediate worker drains keep leases fresh. `tests/test_store.py`, `tests/test_delivery.py`. |
+| SW-002 | High | Concurrent startups raced on schema ALTERs; 0.6.0 databases never backfilled summary counts. | Startup creates schema and runs additive migrations under one write lock using `PRAGMA user_version`; counts/errors/attempts are backfilled for old rows. `tests/test_store.py`. |
+| SW-003 | High | Assay validation failed open: any 200 JSON passed, and invalid Assay URLs were accepted. | Assay URL is http(s); reports must have integer `errors`/`warnings` and a `groups` list; permanent 4xx responses dead-letter immediately. `tests/test_delivery.py`, `tests/test_config.py`. |
+| SW-004 | High | Duplicate repair was non-atomic, reported zero deliveries, and accepted a changed GitHub event header under the same delivery ID. | Repair runs under a write transaction, returns the actual repair count, rejects changed event/payload, and routes with the stored event/payload. `tests/test_api.py`, `tests/test_store.py`. |
+| SW-005 | Medium | `/health` used an O(database) `quick_check` while holding the store lock. | Health now checks the schema and takes a short write lock; deep integrity checks belong in an explicit maintenance/doctor action. `tests/test_api.py`. |
+| SW-006 | High | A 50-row batch was leased under one 300 s lease, causing duplicate sends during slow passes; worker slept after every 50. | Dispatcher claims one row at a time; worker loops immediately while work remains; `--once` drains the due queue. `tests/test_store.py`, `tests/test_delivery.py`. |
+| SW-007 | Medium | Dead letters omitted the final error and undercounted attempts. | Dead letters store `error` and final `attempts`; old rows are backfilled from their deliveries. `tests/test_store.py`. |
+| SW-008 | Medium | Destination headers after env expansion could bypass validation; malformed destinations could crash the worker. | URL and expanded-header validation; per-delivery exceptions retried/dead-lettered instead of killing the worker. `tests/test_config.py`, `tests/test_delivery.py`. |
+| SW-017 | Medium | A delayed DLQ detail response could replace the currently open letter, so Replay acted on a different ID; the drawer hid the final error and attempts. | Detail loads carry a request token and stale responses are ignored; closing cancels the current request; drawer shows error and attempts. |
+
+## Open
+
+| ID | Severity | Finding | Next step |
+| --- | --- | --- | --- |
+| SW-009 | High | Assay validation receives a re-serialized object, so duplicate keys/BOM/syntax layers never run. | Store the bounded raw signed body and validate through Assay's raw-text path. |
+| SW-010 | Medium | Route removal/rename stranding; retired-route replay and route-set changes need an explicit contract. | Define snapshot/drain semantics; test route rename, removal, addition and replay. |
+| SW-011 | Medium | No retention/archival or worker heartbeat; database grows without bound and `/health` stays green when the worker stops. | Add prune/archive with safety checks, worker heartbeat, queue-age metrics and alerts. |
+| SW-012 | High | Missing Host/Origin validation and authentication; DNS rebinding can expose payloads/replay. | Add Host allowlist, optional auth for UI/API, and same-origin checks; keep private by default. |
+| SW-013 | Medium | Deployment docs need an installable systemd path, schema placement, Docker port fix and volume layout. | Correct README/deploy runbooks; add container smoke. |
+| SW-014 | Medium | Reason/status filters can still display the previous filter's rows, and the dashboard refresh/focus/dialog behavior is not accessible. | Add latest-wins request tokens; preserve focus across polls; give the drawer dialog semantics. |
+| SW-015 | Medium | No operator event/delivery lookup, paging, explicit resend, or rejected-webhook diagnostics. | Add lookup/paging, resend action, rejection counters and readiness checks. |
+| SW-016 | Low | Replay has no durable resolution state and is not idempotent; Events "Routes" counts replay rows. | Persist replay history/status, idempotency, distinct route counts. |
+
+## Review protocol
+
+1. Read this file before reviewing. Do not re-report a fixed ID without a reproduction.
+2. Put probes and full reports under the workspace `_scratch/` directory.
+3. Add new findings with severity, file:line, evidence, recommendation, confidence and
+   effort. Update status when a fix ships.
