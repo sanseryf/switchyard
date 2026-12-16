@@ -96,10 +96,13 @@ class Dispatcher:
                 return "dead"
 
         try:
+            headers = {"content-type": "application/json"}
+            if route.headers:
+                headers.update(route.headers)
             response = self._client.post(
                 route.destination,
                 content=delivery["body"],
-                headers={"content-type": "application/json"},
+                headers=headers,
                 timeout=route.timeout_seconds,
             )
         except httpx.HTTPError as exc:

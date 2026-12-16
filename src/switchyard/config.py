@@ -8,6 +8,8 @@ referenced by path is read and checked while the config loads.
 from __future__ import annotations
 
 import json
+import os
+import re
 from pathlib import Path
 from typing import Any, Literal
 
@@ -63,9 +65,23 @@ class Route(BaseModel):
     action: str | None = None
     destination: str
     transform: dict[str, str] | None = None
+    headers: dict[str, str] | None = None
     assay: AssayStage | None = None
     retries: int = Field(default=3, ge=0, le=10)
     timeout_seconds: float = Field(default=10.0, gt=0)
+
+    @field_validator("headers")
+    @classmethod
+    def _valid_headers(cls, value: dict[str, str] | None) -> dict[str, str] | None:
+        """Reject empty header names and values that would break the request line."""
+        if value is None:
+            return value
+        for name, header_value in value.items():
+            if not name.strip():
+                raise ValueError("header names must not be empty")
+            if "\r" in name or "\n" in name or "\r" in header_value or "\n" in header_value:
+                raise ValueError(f"header {name!r} contains a newline")
+        return value
 
     @field_validator("transform")
     @classmethod
@@ -140,10 +156,43 @@ def load_config(path: Path) -> Config:
     for route in config.routes:
         if route.assay is not None:
             route = _resolve_schema(route, path)
+        route = _resolve_headers(route)
         resolved.append(route)
 
     database = config.database if config.database.is_absolute() else path.parent / config.database
     return config.model_copy(update={"routes": tuple(resolved), "database": database})
+
+
+_ENV_PATTERN = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
+
+
+def _expand_header(route_id: str, name: str, value: str) -> str:
+    """Expand ``${ENV}`` placeholders in one header value."""
+
+    def replace(match: re.Match[str]) -> str:
+        """Return the environment value for one placeholder."""
+        variable = match.group(1)
+        resolved = os.environ.get(variable)
+        if resolved is None:
+            raise ConfigError(
+                f"route {route_id!r}: header {name!r} needs environment variable {variable}"
+            )
+        return resolved
+
+    return _ENV_PATTERN.sub(replace, value)
+
+
+def _resolve_headers(route: Route) -> Route:
+    """Expand ``${ENV}`` in header values at load time, failing on a missing variable."""
+    if not route.headers:
+        return route
+    return route.model_copy(
+        update={
+            "headers": {
+                name: _expand_header(route.id, name, value) for name, value in route.headers.items()
+            }
+        }
+    )
 
 
 def _resolve_schema(route: Route, config_path: Path) -> Route:

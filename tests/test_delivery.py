@@ -160,3 +160,23 @@ def test_deliver_event_does_not_pull_forward_a_backoff_row(tmp_path: Path, clock
     assert dispatcher.deliver_event(event_id) == {"delivered": 1}
     assert calls["n"] == 1
     assert len(store.pending_for_event(event_id)) == 1
+
+
+def test_route_headers_are_sent_to_the_destination(tmp_path: Path, clock) -> None:
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return sink_response()
+
+    route = Route(
+        id="push-sink",
+        event="push",
+        destination="http://sink.test/hook",
+        headers={"Authorization": "Bearer route-token"},
+    )
+    config = make_config(tmp_path, routes=[route])
+    cfg, store, dispatcher = build(tmp_path, handler, clock, config)
+    queue(store, cfg)
+    assert dispatcher.deliver_pending() == {"delivered": 1}
+    assert seen[0].headers["authorization"] == "Bearer route-token"

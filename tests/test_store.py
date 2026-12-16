@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from switchyard.store import Store
@@ -18,6 +19,20 @@ def test_delivery_ids_are_deduplicated(tmp_path: Path) -> None:
     assert duplicate_second is True
     assert stored is not None
     assert json.loads(stored["payload"]) == {"a": 1}
+
+
+def test_concurrent_writes_are_serialized(tmp_path: Path) -> None:
+    with Store(tmp_path / "db.sqlite") as store:
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            results = list(
+                pool.map(
+                    lambda index: store.add_event(f"d-{index}", "push", {"i": index}),
+                    range(40),
+                )
+            )
+        assert all(not duplicate for _, duplicate in results)
+        assert len(store.recent_events(100)) == 40
+        assert store.ping() is True
 
 
 def test_due_deliveries_respect_the_clock(tmp_path: Path) -> None:

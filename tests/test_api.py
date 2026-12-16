@@ -55,6 +55,12 @@ def test_health(tmp_path: Path) -> None:
     assert client.get("/health").json()["status"] == "ok"
 
 
+def test_health_reports_a_closed_database(tmp_path: Path) -> None:
+    client, store = make_client(tmp_path, lambda request: sink_response())
+    store.close()
+    assert client.get("/health").status_code == 503
+
+
 def test_routing_failure_does_not_store_the_event(tmp_path: Path) -> None:
     route = Route(
         id="broken",

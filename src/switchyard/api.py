@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+import sqlite3
 import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -67,7 +68,11 @@ def create_app(
 
     @app.get("/health")
     def health() -> dict[str, str]:
-        """Report process health and version."""
+        """Report process health and version, including a database check."""
+        try:
+            database.ping()
+        except sqlite3.Error as exc:
+            raise HTTPException(status_code=503, detail="database unavailable") from exc
         return {"status": "ok", "version": __version__}
 
     @app.get("/ui/stats")

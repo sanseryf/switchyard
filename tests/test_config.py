@@ -196,3 +196,42 @@ def test_transform_expressions_are_checked_at_load(tmp_path: Path) -> None:
                 """,
             )
         )
+
+
+def test_headers_expand_environment_variables(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("DEST_TOKEN", "secret-value")
+    config = load_config(
+        write(
+            tmp_path,
+            """
+            routes:
+              - id: r
+                destination: http://a.test/
+                headers:
+                  Authorization: Bearer ${DEST_TOKEN}
+                  X-Source: assay
+            """,
+        )
+    )
+    assert config.routes[0].headers == {
+        "Authorization": "Bearer secret-value",
+        "X-Source": "assay",
+    }
+
+
+def test_missing_header_environment_variable_is_rejected(tmp_path: Path) -> None:
+    with pytest.raises(ConfigError, match="DEST_TOKEN"):
+        load_config(
+            write(
+                tmp_path,
+                """
+                routes:
+                  - id: r
+                    destination: http://a.test/
+                    headers:
+                      Authorization: Bearer ${DEST_TOKEN}
+                """,
+            )
+        )

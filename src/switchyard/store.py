@@ -10,9 +10,12 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import threading
 import time
+from collections.abc import Callable
+from functools import wraps
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeVar, cast
 
 SCHEMA = """
 PRAGMA journal_mode = WAL;
@@ -55,6 +58,21 @@ class DuplicateEvent(Exception):
     """The delivery id has been seen before; the payload was not stored twice."""
 
 
+F = TypeVar("F", bound=Callable[..., Any])
+
+
+def _locked(method: F) -> F:
+    """Serialize access to the shared SQLite connection across request threads."""
+
+    @wraps(method)
+    def wrapper(self: Store, *args: Any, **kwargs: Any) -> Any:
+        """Acquire the store lock, call the method, and release the lock."""
+        with self._lock:
+            return method(self, *args, **kwargs)
+
+    return cast(F, wrapper)
+
+
 class Store:
     """A thin, explicit data layer; no ORM, no hidden queries."""
 
@@ -62,14 +80,22 @@ class Store:
         """Open the SQLite database and ensure the schema exists."""
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
+        self._lock = threading.RLock()
         self._connection = sqlite3.connect(self.path, check_same_thread=False)
         self._connection.row_factory = sqlite3.Row
         self._connection.executescript(SCHEMA)
         self._connection.commit()
 
+    @_locked
     def close(self) -> None:
         """Close the SQLite connection."""
         self._connection.close()
+
+    @_locked
+    def ping(self) -> bool:
+        """Return True when the database answers a trivial query."""
+        self._connection.execute("SELECT 1").fetchone()
+        return True
 
     def __enter__(self) -> Store:
         """Return this store for use in a with statement."""
@@ -81,6 +107,7 @@ class Store:
 
     # ------------------------------------------------------------------ events
 
+    @_locked
     def add_event(self, delivery: str, event: str, payload: dict[str, Any]) -> tuple[int, bool]:
         """Insert once; ``(event_id, duplicate)`` on repeat delivery ids."""
         try:
@@ -98,11 +125,13 @@ class Store:
                 raise
             return int(row["id"]), True
 
+    @_locked
     def event(self, event_id: int) -> dict[str, Any] | None:
         """Return one event, or ``None`` when the id is unknown."""
         row = self._connection.execute("SELECT * FROM events WHERE id = ?", (event_id,)).fetchone()
         return dict(row) if row else None
 
+    @_locked
     def find_event(self, delivery: str) -> int | None:
         """Return the event id for a delivery header, or ``None`` if it is new."""
         row = self._connection.execute(
@@ -112,6 +141,7 @@ class Store:
 
     # ------------------------------------------------------------------ deliveries
 
+    @_locked
     def add_delivery(
         self,
         event_id: int,
@@ -132,6 +162,7 @@ class Store:
         self._connection.commit()
         return int(cursor.lastrowid or 0)
 
+    @_locked
     def due_deliveries(self, now: float, limit: int = 50) -> list[dict[str, Any]]:
         """Pending deliveries whose next attempt time has arrived."""
         rows = self._connection.execute(
@@ -141,6 +172,7 @@ class Store:
         ).fetchall()
         return [dict(row) for row in rows]
 
+    @_locked
     def pending_for_event(self, event_id: int) -> list[dict[str, Any]]:
         """All pending deliveries for one event."""
         rows = self._connection.execute(
@@ -148,6 +180,7 @@ class Store:
         ).fetchall()
         return [dict(row) for row in rows]
 
+    @_locked
     def delivery(self, delivery_id: int) -> dict[str, Any] | None:
         """Return one delivery row, or None."""
         row = self._connection.execute(
@@ -155,6 +188,7 @@ class Store:
         ).fetchone()
         return dict(row) if row else None
 
+    @_locked
     def mark_delivered(self, delivery_id: int) -> None:
         """Mark a delivery delivered and clear its last error."""
         self._connection.execute(
@@ -163,6 +197,7 @@ class Store:
         )
         self._connection.commit()
 
+    @_locked
     def reschedule(
         self, delivery_id: int, *, attempts: int, next_attempt_at: float, error: str
     ) -> None:
@@ -175,6 +210,7 @@ class Store:
 
     # ------------------------------------------------------------------ dead letters
 
+    @_locked
     def mark_dead(
         self,
         delivery: dict[str, Any],
@@ -213,6 +249,7 @@ class Store:
             )
         return int(cursor.lastrowid or 0)
 
+    @_locked
     def dead_letters(self, limit: int = 100, reason: str | None = None) -> list[dict[str, Any]]:
         """Recent dead letters, newest first, optionally narrowed to one reason."""
         query = "SELECT * FROM dead_letters"
@@ -225,6 +262,7 @@ class Store:
         rows = self._connection.execute(query, parameters).fetchall()
         return [_with_report(row) for row in rows]
 
+    @_locked
     def dead_letter(self, dead_id: int) -> dict[str, Any] | None:
         """Return one dead letter with its parsed report, or None."""
         row = self._connection.execute(
@@ -232,6 +270,7 @@ class Store:
         ).fetchone()
         return _with_report(row) if row else None
 
+    @_locked
     def replay(self, dead_id: int, *, now: float) -> int | None:
         """Queue the dead letter's payload again under the current route config."""
         dead = self.dead_letter(dead_id)
@@ -255,6 +294,7 @@ class Store:
 
     # ------------------------------------------------------------------ dashboard
 
+    @_locked
     def stats(self) -> dict[str, Any]:
         """Counts for the dashboard, in one round trip each."""
         events = self._connection.execute("SELECT COUNT(*) AS n FROM events").fetchone()["n"]
@@ -275,6 +315,7 @@ class Store:
             "oldest_pending_at": oldest,
         }
 
+    @_locked
     def recent_events(self, limit: int = 25) -> list[dict[str, Any]]:
         """Recent events with counts of delivered, pending and dead deliveries."""
         rows = self._connection.execute(
@@ -289,6 +330,7 @@ class Store:
         ).fetchall()
         return [dict(row) for row in rows]
 
+    @_locked
     def recent_deliveries(self, limit: int = 25, status: str | None = None) -> list[dict[str, Any]]:
         """Recent deliveries with event metadata, optionally filtered by status."""
         query = (
