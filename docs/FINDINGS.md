@@ -2,7 +2,7 @@
 
 This ledger is the durable record of review findings. New reviews add IDs and evidence;
 fixed items keep their ID and move to Fixed so they are not re-reported without a
-regression. Current release: 0.7.0.
+regression. Current release: 0.8.0.
 
 ## Fixed in 0.7.0
 
@@ -18,7 +18,7 @@ regression. Current release: 0.7.0.
 | SW-008 | Medium | Destination headers after env expansion could bypass validation; malformed destinations could crash the worker. | URL and expanded-header validation; per-delivery exceptions retried/dead-lettered instead of killing the worker. `tests/test_config.py`, `tests/test_delivery.py`. |
 | SW-017 | Medium | A delayed DLQ detail response could replace the currently open letter, so Replay acted on a different ID; the drawer hid the final error and attempts. | Detail loads carry a request token and stale responses are ignored; closing cancels the current request; drawer shows error and attempts. |
 
-## Fixed on main, pending release
+## Fixed in 0.8.0
 
 | ID | Severity | Finding | Evidence / regression test |
 | --- | --- | --- | --- |
