@@ -27,14 +27,14 @@ regression. Current release: 0.7.0.
 | SW-014 | Medium | Reason/status filters could render the previous filter's rows; refresh dropped focus and the drawer lacked dialog semantics. | Dashboard and delivery request sequence numbers, focus restoration on DLQ rows, dialog role/aria-modal/label, inert page, Tab trap and live drawer status. `tests/test_ui.py`. |
 | SW-011 | Medium | No retention/archival or worker heartbeat; database grew without bound and `/health` stayed green when the worker stopped. | `prune` CLI with dry-run and optional dead-letter deletion; worker heartbeat; `/health` returns 503 for a missing/stale worker. `tests/test_store.py`, `tests/test_api.py`, `tests/test_cli.py`. |
 | SW-013 | Medium | Deployment docs needed an installable systemd path, schema placement, Docker port fix and volume layout. | Docker examples mount the config directory, use the configured database path and pass `--port 8080`; image exposes 8080; systemd and health docs updated. |
+| SW-010 | Medium | Route removal/rename stranding and retired-route replay needed an explicit contract. | Documented route lifecycle; removed/renamed routes dead-letter pending deliveries with `reason: route`; replay stays dead until the route id is restored; queued destinations remain stored. `tests/test_delivery.py`. |
 
 ## Open
 
 | ID | Severity | Finding | Next step |
 | --- | --- | --- | --- |
-| SW-010 | Medium | Route removal/rename stranding; retired-route replay and route-set changes need an explicit contract. | Define snapshot/drain semantics; test route rename, removal, addition and replay. |
 | SW-015 | Medium | No operator event/delivery lookup, paging, explicit resend, or rejected-webhook diagnostics. | Add lookup/paging, resend action, rejection counters and readiness checks. |
-| SW-016 | Low | Replay has no durable resolution state and is not idempotent; Events "Routes" counts replay rows. | Persist replay history/status, idempotency, distinct route counts. |
+| SW-016 | Low | Replay has no durable resolution state and is not idempotent; the original dead letter does not show later replay outcomes. | Persist replay history/status and add an idempotency key for repeated replay requests. |
 
 ## Review protocol
 

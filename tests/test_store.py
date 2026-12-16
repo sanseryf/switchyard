@@ -253,6 +253,16 @@ def test_concurrent_startup_on_an_old_schema_is_serialized(tmp_path: Path) -> No
         assert version == 6
 
 
+def test_recent_events_count_distinct_routes_not_replay_rows(tmp_path: Path) -> None:
+    with Store(tmp_path / "db.sqlite") as store:
+        event_id, _ = store.add_event("d-1", "push", {"a": 1})
+        delivery = store.add_delivery(event_id, "r", "http://a.test/", "{}", {"a": 1}, now=10.0)
+        store.mark_delivered(delivery)
+        store.add_delivery(event_id, "r", "http://a.test/", "{}", {"a": 1}, now=20.0)
+        event = store.recent_events(10)[0]
+        assert event["routes"] == 1
+
+
 def test_prune_keeps_pending_and_dead_history_by_default(tmp_path: Path) -> None:
     with Store(tmp_path / "db.sqlite") as store:
         old_delivered, _ = store.add_event("d-old-delivered", "push", {"a": 1})

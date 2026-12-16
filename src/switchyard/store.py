@@ -734,7 +734,7 @@ class Store:
         """Recent events with counts of delivered, pending and dead deliveries."""
         rows = self._connection.execute(
             "SELECT e.id, e.delivery, e.event, e.received_at, "
-            "COUNT(d.id) AS routes, "
+            "COUNT(DISTINCT d.route_id) AS routes, "
             "SUM(CASE WHEN d.status = 'delivered' THEN 1 ELSE 0 END) AS delivered, "
             "SUM(CASE WHEN d.status = 'pending' THEN 1 ELSE 0 END) AS pending, "
             "SUM(CASE WHEN d.status = 'dead' THEN 1 ELSE 0 END) AS dead "

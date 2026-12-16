@@ -293,6 +293,41 @@ def test_replay_uses_the_stored_destination(tmp_path: Path, clock) -> None:
     store.close()
 
 
+def test_removed_route_dead_letters_and_replay_stays_dead(tmp_path: Path, clock) -> None:
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return sink_response()
+
+    old_route = Route(
+        id="push-sink",
+        event="push",
+        destination="http://old.test/hook",
+    )
+    old_config = make_config(tmp_path, routes=[old_route])
+    store = Store(old_config.database)
+    event_id, _ = queue(store, old_config)
+    dispatcher = Dispatcher(
+        make_config(tmp_path, routes=[]),
+        store,
+        transport=transport(handler),
+        clock=clock,
+    )
+    assert dispatcher.deliver_pending() == {"dead": 1}
+    dead = store.dead_letters()[0]
+    assert dead["reason"] == "route"
+    assert dead["destination"] == "http://old.test/hook"
+    assert seen == []
+
+    replayed = store.replay(dead["id"], now=clock())
+    assert replayed is not None
+    dispatcher.deliver_event(event_id)
+    assert seen == []
+    assert len(store.dead_letters()) == 2
+    store.close()
+
+
 def test_unexpected_delivery_error_does_not_stop_the_worker(tmp_path: Path, clock) -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         raise RuntimeError("transport blew up")

@@ -8,6 +8,11 @@ All notable changes to Switchyard are recorded here. The format follows
 
 ### Fixed
 
+- Event route counts now use distinct route ids, so replayed deliveries do not inflate
+  the dashboard's route count.
+- Documented and tested the route lifecycle: queued deliveries keep their stored
+  destination/body, removed or renamed routes dead-letter with `reason: route`, and
+  retired routes can be replayed only after the same route id is configured again.
 - Ingest stores the original UTF-8 signed body and validates it through Assay's raw
   `/assay/batch` `texts` path, so duplicate keys, BOMs and syntax-layer findings are no
   longer normalized away before validation. Existing events without a stored raw body

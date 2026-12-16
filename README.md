@@ -209,6 +209,14 @@ A delivery is dead after `retries + 1` attempts. Every attempt and error is pers
 The worker logs one JSON line per delivery outcome and an aggregate count, and writes a
 heartbeat every loop. `/health` reports the heartbeat age and fails when it is stale.
 
+**Route lifecycle.** Routes are matched at ingest, and each delivery stores its route id,
+destination and body. Later attempts, including replay, use the stored destination and
+body; validation, headers and retry policy come from the route configuration current at
+attempt time. Adding a route affects future webhooks only. Removing or renaming a route
+does not reroute queued work: its pending deliveries dead-letter with `reason: route`.
+Retired-route dead letters can only be replayed after a route with the same id is
+configured again; the stored destination is still used.
+
 ### The Assay stage (M8)
 
 ```yaml
