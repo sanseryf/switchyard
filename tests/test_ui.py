@@ -57,6 +57,10 @@ def test_dashboard_shell(ui) -> None:
     assert 'id="dlq-reason"' in page
     assert 'id="theme-toggle"' in page
     assert 'name="theme-color"' in page
+    assert 'role="dialog"' in page
+    assert 'aria-modal="true"' in page
+    assert 'aria-labelledby="drawer-title"' in page
+    assert 'id="drawer-status" role="status"' in page
     assert "/static/app.js" in page
 
 
@@ -68,6 +72,10 @@ def test_static_assets(ui) -> None:
     script = client.get("/static/app.js")
     assert script.status_code == 200
     assert "/ui/stats" in script.text
+    assert "dashboardRequest" in script.text
+    assert "deliveryRequest" in script.text
+    assert "drawerTriggerKey" in script.text
+    assert "window.confirm" in script.text
     font = client.get("/static/fonts/inter-latin.woff2")
     assert font.status_code == 200
     assert font.content[:4] == b"wOF2"

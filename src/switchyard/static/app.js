@@ -24,8 +24,12 @@ const ui = {
 
 let currentDeadLetter = null;
 let refreshTimer = null;
-let busy = false;
 let detailRequest = 0;
+let dashboardRequest = 0;
+let deliveryRequest = 0;
+let drawerTriggerKey = null;
+
+const pageRegions = document.querySelectorAll(".masthead, .shell, .footer");
 
 function cell(text, className) {
   const td = document.createElement("td");
@@ -191,6 +195,10 @@ function renderDeliveries(deliveries) {
 }
 
 function renderDlq(letters) {
+  const focusedKey =
+    document.activeElement && ui.dlqBody.contains(document.activeElement)
+      ? document.activeElement.dataset.rowKey
+      : null;
   ui.dlqBody.replaceChildren();
   if (!letters.length) {
     const row = document.createElement("tr");
@@ -204,11 +212,13 @@ function renderDlq(letters) {
     const row = document.createElement("tr");
     row.className = "clickable";
     row.tabIndex = 0;
-    row.addEventListener("click", () => openDeadLetter(letter.id));
+    row.dataset.rowKey = "dlq-" + letter.id;
+    const activate = () => openDeadLetter(letter.id, row.dataset.rowKey);
+    row.addEventListener("click", activate);
     row.addEventListener("keydown", (event) => {
       if (event.key === "Enter" || event.key === " ") {
         event.preventDefault();
-        openDeadLetter(letter.id);
+        activate();
       }
     });
     row.appendChild(cell(letter.id, "mono"));
@@ -224,35 +234,42 @@ function renderDlq(letters) {
     row.appendChild(cell(summary, "mono"));
     ui.dlqBody.appendChild(row);
   });
+  if (focusedKey) {
+    const replacement = ui.dlqBody.querySelector(
+      '[data-row-key="' + CSS.escape(focusedKey) + '"]'
+    );
+    if (replacement) replacement.focus({ preventScroll: true });
+  }
 }
 
 async function loadDeliveries() {
+  const sequence = ++deliveryRequest;
   const status = ui.deliveryStatus.value;
   const query = status ? "?status=" + encodeURIComponent(status) : "";
   const data = await getJSON("/ui/deliveries" + query);
+  if (sequence !== deliveryRequest) return;
   renderDeliveries(data.deliveries);
 }
 
 async function loadAll() {
-  if (busy) return;
-  busy = true;
+  const sequence = ++dashboardRequest;
+  const reason = ui.dlqReason.value;
   try {
     const [stats, routes, events, dlq] = await Promise.all([
       getJSON("/ui/stats"),
       getJSON("/ui/routes"),
       getJSON("/ui/events"),
-      getJSON("/dlq?limit=50" + (ui.dlqReason.value ? "&reason=" + encodeURIComponent(ui.dlqReason.value) : ""))
+      getJSON("/dlq?limit=50" + (reason ? "&reason=" + encodeURIComponent(reason) : ""))
     ]);
+    if (sequence !== dashboardRequest) return;
     renderStats(stats);
     renderRoutes(routes.routes);
     renderEvents(events.events);
     renderDlq(dlq.dead_letters);
     await loadDeliveries();
-    showBanner("");
+    if (sequence === dashboardRequest) showBanner("");
   } catch (error) {
-    showBanner("Could not refresh: " + error.message);
-  } finally {
-    busy = false;
+    if (sequence === dashboardRequest) showBanner("Could not refresh: " + error.message);
   }
 }
 
@@ -323,14 +340,17 @@ function preBlock(title, text) {
   return section;
 }
 
-async function openDeadLetter(id) {
+async function openDeadLetter(id, triggerKey = null) {
   const requestId = ++detailRequest;
+  drawerTriggerKey = triggerKey;
   currentDeadLetter = null;
   ui.drawer.hidden = false;
+  for (const region of pageRegions) region.inert = true;
   ui.drawerTitle.textContent = "Dead letter #" + id;
   ui.drawerBody.replaceChildren();
   ui.drawerStatus.textContent = "Loading...";
   ui.replay.disabled = true;
+  ui.drawerClose.focus();
   try {
     const letter = await getJSON("/dlq/" + id);
     if (requestId !== detailRequest) return;
@@ -361,13 +381,32 @@ async function openDeadLetter(id) {
 function closeDrawer() {
   detailRequest += 1;
   ui.drawer.hidden = true;
+  for (const region of pageRegions) region.inert = false;
   currentDeadLetter = null;
   ui.replay.disabled = false;
   ui.drawerStatus.textContent = "";
+  if (drawerTriggerKey) {
+    const row = ui.dlqBody.querySelector(
+      '[data-row-key="' + CSS.escape(drawerTriggerKey) + '"]'
+    );
+    if (row) row.focus({ preventScroll: true });
+    drawerTriggerKey = null;
+  }
 }
 
 async function replay() {
   if (!currentDeadLetter) return;
+  if (
+    !window.confirm(
+      "Replay dead letter #" +
+        currentDeadLetter.id +
+        " to " +
+        currentDeadLetter.destination +
+        "?"
+    )
+  ) {
+    return;
+  }
   ui.replay.disabled = true;
   ui.drawerStatus.textContent = "Replaying...";
   try {
@@ -411,7 +450,28 @@ ui.dlqReason.addEventListener("change", () => {
 ui.drawerClose.addEventListener("click", closeDrawer);
 ui.replay.addEventListener("click", replay);
 document.addEventListener("keydown", (event) => {
-  if (event.key === "Escape" && !ui.drawer.hidden) closeDrawer();
+  if (ui.drawer.hidden) return;
+  if (event.key === "Escape") {
+    closeDrawer();
+    return;
+  }
+  if (event.key !== "Tab") return;
+  const focusable = Array.from(
+    ui.drawer.querySelectorAll(
+      "button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), " +
+        "textarea:not([disabled]), [tabindex]:not([tabindex='-1'])"
+    )
+  ).filter((item) => item.offsetParent !== null);
+  if (!focusable.length) return;
+  const first = focusable[0];
+  const last = focusable[focusable.length - 1];
+  if (event.shiftKey && document.activeElement === first) {
+    event.preventDefault();
+    last.focus();
+  } else if (!event.shiftKey && document.activeElement === last) {
+    event.preventDefault();
+    first.focus();
+  }
 });
 
 loadAll().then(() => {

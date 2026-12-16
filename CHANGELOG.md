@@ -21,6 +21,16 @@ All notable changes to Switchyard are recorded here. The format follows
   password environment variable fails startup.
 - Host allowlists apply to all routes; proxy deployments must name their public host.
 
+### UI
+
+- Dashboard loads use request sequence numbers, so a delayed reason or status filter
+  response cannot replace the current rows, and a background refresh no longer drops a
+  user-initiated load.
+- DLQ rows preserve keyboard focus across refreshes. The detail view is a labelled,
+  modal-style dialog: focus moves in, Tab is trapped, the page is inert, focus returns
+  to the triggering row, and the drawer status is a live region.
+- Replay now asks for confirmation naming the dead letter and destination.
+
 ### Project layer
 
 - Added `scripts/verify.py` and documented one-command verification in `AGENTS.md`.

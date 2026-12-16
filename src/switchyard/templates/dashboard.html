@@ -152,7 +152,7 @@
   </section>
 </main>
 
-<aside class="drawer" id="drawer" aria-label="Dead letter detail" hidden>
+<aside class="drawer" id="drawer" role="dialog" aria-modal="true" aria-labelledby="drawer-title" hidden>
   <div class="drawer-head">
     <h2 id="drawer-title">Dead letter</h2>
     <button type="button" class="close" id="drawer-close" aria-label="Close">Close</button>
@@ -160,7 +160,7 @@
   <div class="drawer-body" id="drawer-body"></div>
   <div class="drawer-actions">
     <button type="button" class="primary" id="replay">Replay</button>
-    <span class="subtle" id="drawer-status"></span>
+    <span class="subtle" id="drawer-status" role="status" aria-live="polite"></span>
   </div>
 </aside>
 
