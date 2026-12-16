@@ -1,3 +1,6 @@
 # LF everywhere: the demo payloads and route files are examples that must behave
 # identically on Linux, macOS and Windows.
 * text=auto eol=lf
+
+docs/demo/*.mp4 binary
+docs/demo/*.png binary

@@ -16,6 +16,15 @@ is served by the same process.
 
 The masthead toggle switches to a warm parchment day scheme and remembers the choice.
 
+## Watch it run
+
+[![Switchyard walkthrough poster](docs/demo/switchyard-demo-poster.png)](docs/demo/switchyard-demo.mp4)
+
+[Play the 23-second captioned walkthrough](docs/demo/switchyard-demo.mp4). It shows a
+signed webhook, an Assay rejection in the DLQ, a delivery failure, and a successful
+replay against a real receiver. Details are in
+[docs/demo/README.md](docs/demo/README.md).
+
 ```text
 GitHub ──POST + HMAC──▶  ingest ──▶ events + deliveries (SQLite) ──▶ dispatcher
                           │                                             │
