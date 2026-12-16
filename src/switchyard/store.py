@@ -102,13 +102,34 @@ class Store:
         dead_columns = {
             str(row["name"]) for row in self._connection.execute("PRAGMA table_info(dead_letters)")
         }
+        added_counts = False
         if "group_count" not in dead_columns:
             self._connection.execute(
                 "ALTER TABLE dead_letters ADD COLUMN group_count INTEGER NOT NULL DEFAULT 0"
             )
+            added_counts = True
         if "error_count" not in dead_columns:
             self._connection.execute(
                 "ALTER TABLE dead_letters ADD COLUMN error_count INTEGER NOT NULL DEFAULT 0"
+            )
+            added_counts = True
+        if added_counts:
+            self._backfill_dead_letter_counts()
+
+    def _backfill_dead_letter_counts(self) -> None:
+        """Populate summary counts for dead letters created before they were stored."""
+        rows = self._connection.execute(
+            "SELECT id, report FROM dead_letters WHERE report IS NOT NULL"
+        ).fetchall()
+        for row in rows:
+            report = json.loads(row["report"])
+            self._connection.execute(
+                "UPDATE dead_letters SET group_count = ?, error_count = ? WHERE id = ?",
+                (
+                    len(report.get("groups", [])),
+                    int(report.get("errors", 0)),
+                    row["id"],
+                ),
             )
 
     @_locked

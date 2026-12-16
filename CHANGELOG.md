@@ -4,6 +4,13 @@ All notable changes to Switchyard are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [0.6.1] - 2026-12-16
+
+### Fixed
+
+- Dead letters created before 0.6.0 have their summary counts backfilled from the
+  stored report during migration, so the lightweight `/dlq` list remains accurate.
+
 ## [0.6.0] - 2026-12-16
 
 ### Security

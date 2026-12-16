@@ -114,3 +114,26 @@ def test_claim_due_is_exclusive_until_the_lease_expires(tmp_path: Path) -> None:
         assert len(store.claim_due(131.0, lease_seconds=30.0)) == 1
         store.reschedule(first[0]["id"], attempts=1, next_attempt_at=200.0, error="retry")
         assert len(store.claim_due(200.0, lease_seconds=30.0)) == 1
+
+
+def test_dead_letter_summary_counts_can_be_backfilled(tmp_path: Path) -> None:
+    with Store(tmp_path / "db.sqlite") as store:
+        event_id, _ = store.add_event("d-1", "push", {"a": 1})
+        delivery_id = store.add_delivery(
+            event_id, "route", "http://a.test/", "{}", {"a": 1}, now=100.0
+        )
+        row = store.delivery(delivery_id)
+        assert row is not None
+        store.mark_dead(
+            row,
+            reason="validation",
+            error="bad",
+            report={"groups": [{"path": "a"}], "errors": 2},
+            now=101.0,
+        )
+        store._connection.execute("UPDATE dead_letters SET group_count = 0, error_count = 0")
+        store._connection.commit()
+        store._backfill_dead_letter_counts()
+        summary = store.dead_letter_summaries()[0]
+        assert summary["group_count"] == 1
+        assert summary["error_count"] == 2
