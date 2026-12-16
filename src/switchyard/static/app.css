@@ -714,6 +714,16 @@ button.primary:disabled {
   font: 11px var(--mono);
 }
 
+.replay-history {
+  margin: 0.35rem 0;
+  padding-left: 1.1rem;
+  color: var(--ink-2);
+  font: 11px/1.5 var(--mono);
+}
+.replay-history li {
+  margin: 0.2rem 0;
+}
+
 pre {
   margin: 0.35rem 0 0;
   padding: 0.65rem;

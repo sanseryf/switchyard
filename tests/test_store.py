@@ -250,7 +250,7 @@ def test_concurrent_startup_on_an_old_schema_is_serialized(tmp_path: Path) -> No
         }
         assert {"claimed_until", "claim_token"} <= columns
         version = reopened._connection.execute("PRAGMA user_version").fetchone()[0]
-        assert version == 6
+        assert version == 7
 
 
 def test_recent_events_count_distinct_routes_not_replay_rows(tmp_path: Path) -> None:

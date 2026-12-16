@@ -12,7 +12,7 @@ import typer
 from . import __version__
 from .config import Config, ConfigError, load_config
 from .delivery import Dispatcher
-from .store import Store
+from .store import ReplayConflict, Store
 
 app = typer.Typer(
     add_completion=False,
@@ -150,6 +150,11 @@ def prune(
 def replay(
     dead_id: int = typer.Argument(..., help="Dead letter id"),
     config: Path = typer.Option(..., "--config", "-c", exists=True, dir_okay=False),
+    idempotency_key: str | None = typer.Option(
+        None,
+        "--idempotency-key",
+        help="Reusing this key for the same dead letter returns the existing delivery.",
+    ),
 ) -> None:
     """Queue a dead letter's payload again and attempt it immediately."""
     settings = _load(config)
@@ -157,10 +162,24 @@ def replay(
         dead = store.dead_letter(dead_id)
         if dead is None:
             _fail(f"dead letter {dead_id} not found")
-        delivery_id = store.replay(dead_id, now=time.time())
-        dispatcher = Dispatcher(settings, store)
-        counts = dispatcher.deliver_event(dead["event_id"])
-    typer.echo(json.dumps({"delivery_id": delivery_id, **counts}, sort_keys=True))
+        try:
+            result = store.replay_event(
+                dead_id,
+                now=time.time(),
+                idempotency_key=idempotency_key,
+            )
+        except ReplayConflict:
+            _fail("idempotency key was already used for a different dead letter")
+        if result is None:
+            _fail(f"dead letter {dead_id} not found")
+        delivery_id, duplicate = result
+        counts: dict[str, int] = {}
+        if not duplicate:
+            dispatcher = Dispatcher(settings, store)
+            counts = dispatcher.deliver_event(dead["event_id"])
+    typer.echo(
+        json.dumps({"delivery_id": delivery_id, "duplicate": duplicate, **counts}, sort_keys=True)
+    )
 
 
 @app.command()

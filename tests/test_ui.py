@@ -76,6 +76,7 @@ def test_static_assets(ui) -> None:
     assert "deliveryRequest" in script.text
     assert "drawerTriggerKey" in script.text
     assert "window.confirm" in script.text
+    assert "replay-history" in script.text
     font = client.get("/static/fonts/inter-latin.woff2")
     assert font.status_code == 200
     assert font.content[:4] == b"wOF2"

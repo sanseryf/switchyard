@@ -4,6 +4,16 @@ All notable changes to Switchyard are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- Replay requests accept an `Idempotency-Key` (API) or `--idempotency-key` (CLI).
+  Reusing a key for the same dead letter returns the existing delivery; reusing it for
+  a different dead letter returns 409.
+- Replay history is stored and shown in the dead-letter drawer with delivery status,
+  attempts and timestamp.
+
 ## [0.8.0] - 2026-12-16
 
 ### Fixed

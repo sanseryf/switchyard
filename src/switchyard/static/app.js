@@ -330,6 +330,36 @@ function reportSection(report) {
   return section;
 }
 
+function replaySection(replays) {
+  const section = document.createElement("section");
+  const heading = document.createElement("h3");
+  heading.textContent = "Replay history";
+  section.appendChild(heading);
+  if (!replays || !replays.length) {
+    const note = document.createElement("p");
+    note.className = "subtle";
+    note.textContent = "This dead letter has not been replayed.";
+    section.appendChild(note);
+    return section;
+  }
+  const list = document.createElement("ul");
+  list.className = "replay-history";
+  replays.forEach((row) => {
+    const item = document.createElement("li");
+    item.textContent =
+      "Delivery #" +
+      row.delivery_id +
+      " · " +
+      (row.status || "queued") +
+      (row.attempts ? " · " + row.attempts + " attempts" : "") +
+      " · " +
+      new Date(row.created_at * 1000).toLocaleString();
+    list.appendChild(item);
+  });
+  section.appendChild(list);
+  return section;
+}
+
 function preBlock(title, text) {
   const section = document.createElement("section");
   const heading = document.createElement("h3");
@@ -368,6 +398,7 @@ async function openDeadLetter(id, triggerKey = null) {
     );
     ui.drawerBody.appendChild(meta);
     ui.drawerBody.appendChild(reportSection(letter.report));
+    ui.drawerBody.appendChild(replaySection(letter.replays));
     ui.drawerBody.appendChild(preBlock("Delivery body", letter.body));
     ui.drawerBody.appendChild(preBlock("Original payload", letter.payload));
     ui.drawerStatus.textContent = "";

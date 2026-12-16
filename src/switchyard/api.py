@@ -30,7 +30,7 @@ from .config import Config
 from .delivery import Dispatcher
 from .routing import RoutingError, build_body, matching_routes
 from .security import verify_signature
-from .store import Store
+from .store import ReplayConflict, Store
 
 PACKAGE_DIR = Path(__file__).parent
 DELIVERY_STATUSES = {"pending", "delivered", "dead"}
@@ -262,10 +262,11 @@ def create_app(
 
     @app.get("/dlq/{dead_id}")
     def show_dead_letter(dead_id: int) -> dict[str, Any]:
-        """Return one dead letter with its parsed report."""
+        """Return one dead letter with its parsed report and replay history."""
         dead = database.dead_letter(dead_id)
         if dead is None:
             raise HTTPException(status_code=404, detail="dead letter not found")
+        dead["replays"] = database.replays(dead_id)
         return dead
 
     @app.post("/dlq/{dead_id}/replay", status_code=202)
@@ -286,9 +287,28 @@ def create_app(
         dead = database.dead_letter(dead_id)
         if dead is None:
             raise HTTPException(status_code=404, detail="dead letter not found")
-        new_delivery = database.replay(dead_id, now=dispatch.now())
-        background.add_task(dispatch.deliver_event, dead["event_id"])
-        return {"replayed": True, "event_id": dead["event_id"], "delivery_id": new_delivery}
+        try:
+            result = database.replay_event(
+                dead_id,
+                now=dispatch.now(),
+                idempotency_key=request.headers.get("Idempotency-Key"),
+            )
+        except ReplayConflict as exc:
+            raise HTTPException(
+                status_code=409,
+                detail="Idempotency-Key was already used for a different dead letter",
+            ) from exc
+        if result is None:
+            raise HTTPException(status_code=404, detail="dead letter not found")
+        new_delivery, duplicate = result
+        if not duplicate:
+            background.add_task(dispatch.deliver_event, dead["event_id"])
+        return {
+            "replayed": True,
+            "duplicate": duplicate,
+            "event_id": dead["event_id"],
+            "delivery_id": new_delivery,
+        }
 
     return app
 

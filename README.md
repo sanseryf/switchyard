@@ -242,6 +242,7 @@ uv run switchyard dlq --config examples/routes.yaml        # list
 uv run switchyard dlq --config examples/routes.yaml --json --reason validation
 uv run switchyard events --config examples/routes.yaml --limit 20
 uv run switchyard replay 1 --config examples/routes.yaml   # queue and attempt again
+uv run switchyard replay 1 --config examples/routes.yaml --idempotency-key change-1234
 ```
 
 `POST /dlq/{id}/replay` does the same over HTTP. It requires the
@@ -249,6 +250,12 @@ uv run switchyard replay 1 --config examples/routes.yaml   # queue and attempt a
 form replay while the UI remains usable. Replay reuses the stored body and destination;
 the payload is re-validated before it ships. Ingest and replay deliver due rows for the
 event; a row already waiting on backoff is not pulled forward.
+
+Send `Idempotency-Key: <key>` when a caller may retry a replay request. The same key
+for the same dead letter returns the existing delivery and `duplicate: true`; reusing
+it for a different dead letter returns 409. Replay history is stored and shown in the
+dead-letter drawer, including the current delivery status and attempt count. Omitting
+the key keeps the original behavior: each request creates a new delivery.
 
 ### Retention
 

@@ -42,7 +42,9 @@ shell. The individual commands are `uv run ruff format --check .`, `uv run ruff 
 - New events store the raw signed body and validate through Assay's batch `texts` path;
   older events without raw bytes fall back to the parsed payload.
 - Replay uses the stored destination and body; changing a route must not silently
-  redirect old dead letters. Replay requires `X-Requested-With: switchyard`.
+  redirect old dead letters. Replay requires `X-Requested-With: switchyard` and records
+  durable replay history; an idempotency key must return the same delivery for the same
+  dead letter and conflict for a different one.
 - The dashboard has no built-in authentication unless `admin_password_env` is configured.
   `allowed_hosts` restricts `Host` (loopback and `testserver` by default), and replay
   requires `X-Requested-With: switchyard` plus a same-origin `Origin` when present.

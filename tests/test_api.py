@@ -310,6 +310,43 @@ def test_dlq_404s(tmp_path: Path) -> None:
     )
 
 
+def test_replay_idempotency_key_reuses_the_delivery_and_records_history(tmp_path: Path) -> None:
+    route = Route(
+        id="push-sink",
+        event="push",
+        destination="http://sink.test/hook",
+        retries=0,
+    )
+    client, _ = make_client(
+        tmp_path,
+        lambda request: httpx.Response(500),
+        routes=[route],
+    )
+    assert post(client, push_payload()).status_code == 202
+    letter = client.get("/dlq").json()["dead_letters"][0]
+    headers = {"X-Requested-With": "switchyard", "Idempotency-Key": "replay-1"}
+    first = client.post(f"/dlq/{letter['id']}/replay", headers=headers)
+    second = client.post(f"/dlq/{letter['id']}/replay", headers=headers)
+    assert first.status_code == 202
+    assert second.status_code == 202
+    assert first.json()["duplicate"] is False
+    assert second.json()["duplicate"] is True
+    assert first.json()["delivery_id"] == second.json()["delivery_id"]
+
+    detail = client.get(f"/dlq/{letter['id']}").json()
+    assert len(detail["replays"]) == 1
+    assert detail["replays"][0]["delivery_id"] == first.json()["delivery_id"]
+
+    other = next(
+        item for item in client.get("/dlq").json()["dead_letters"] if item["id"] != letter["id"]
+    )
+    conflict = client.post(
+        f"/dlq/{other['id']}/replay",
+        headers={"X-Requested-With": "switchyard", "Idempotency-Key": "replay-1"},
+    )
+    assert conflict.status_code == 409
+
+
 def test_replay_requires_the_requested_with_header(tmp_path: Path) -> None:
     route = Route(
         id="push-sink",

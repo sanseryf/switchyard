@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Any, TypeVar, cast
 from uuid import uuid4
 
-SCHEMA_VERSION = 6
+SCHEMA_VERSION = 7
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS events (
@@ -63,6 +63,14 @@ CREATE TABLE IF NOT EXISTS dead_letters (
     created_at REAL NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_dead_letters_reason ON dead_letters(reason, id);
+CREATE TABLE IF NOT EXISTS replays (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    dead_letter_id INTEGER NOT NULL,
+    delivery_id INTEGER NOT NULL,
+    idempotency_key TEXT UNIQUE,
+    created_at REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_replays_dead_letter ON replays(dead_letter_id, id);
 CREATE TABLE IF NOT EXISTS worker_heartbeats (
     id INTEGER PRIMARY KEY CHECK (id = 1),
     updated_at REAL NOT NULL
@@ -72,6 +80,10 @@ CREATE TABLE IF NOT EXISTS worker_heartbeats (
 
 class DuplicateEvent(Exception):
     """The delivery id has been seen before; the payload was not stored twice."""
+
+
+class ReplayConflict(Exception):
+    """An idempotency key was reused for a different dead letter."""
 
 
 F = TypeVar("F", bound=Callable[..., Any])
@@ -685,26 +697,84 @@ class Store:
         return _with_report(row) if row else None
 
     @_locked
-    def replay(self, dead_id: int, *, now: float) -> int | None:
-        """Queue the dead letter's stored body for its stored destination again."""
+    def replay_event(
+        self,
+        dead_id: int,
+        *,
+        now: float,
+        idempotency_key: str | None = None,
+    ) -> tuple[int, bool] | None:
+        """Queue a replay and return ``(delivery_id, duplicate)``.
+
+        An idempotency key is scoped to one dead letter; reusing it for another raises
+        :class:`ReplayConflict` rather than silently replaying the wrong failure.
+        """
         dead = self.dead_letter(dead_id)
         if dead is None:
             return None
-        cursor = self._connection.execute(
-            "INSERT INTO deliveries "
-            "(event_id, route_id, destination, body, payload, status, attempts, next_attempt_at) "
-            "VALUES (?, ?, ?, ?, ?, 'pending', 0, ?)",
-            (
-                dead["event_id"],
-                dead["route_id"],
-                dead["destination"],
-                dead["body"],
-                dead["payload"],
-                now,
-            ),
-        )
-        self._connection.commit()
-        return int(cursor.lastrowid or 0)
+        if idempotency_key:
+            existing = self._connection.execute(
+                "SELECT dead_letter_id, delivery_id FROM replays WHERE idempotency_key = ?",
+                (idempotency_key,),
+            ).fetchone()
+            if existing is not None:
+                if int(existing["dead_letter_id"]) != dead_id:
+                    raise ReplayConflict(idempotency_key)
+                return int(existing["delivery_id"]), True
+        try:
+            with self._connection:
+                cursor = self._connection.execute(
+                    "INSERT INTO deliveries "
+                    "(event_id, route_id, destination, body, payload, status, attempts, "
+                    "next_attempt_at) "
+                    "VALUES (?, ?, ?, ?, ?, 'pending', 0, ?)",
+                    (
+                        dead["event_id"],
+                        dead["route_id"],
+                        dead["destination"],
+                        dead["body"],
+                        dead["payload"],
+                        now,
+                    ),
+                )
+                delivery_id = int(cursor.lastrowid or 0)
+                self._connection.execute(
+                    "INSERT INTO replays "
+                    "(dead_letter_id, delivery_id, idempotency_key, created_at) "
+                    "VALUES (?, ?, ?, ?)",
+                    (dead_id, delivery_id, idempotency_key, now),
+                )
+        except sqlite3.IntegrityError:
+            if not idempotency_key:
+                raise
+            existing = self._connection.execute(
+                "SELECT dead_letter_id, delivery_id FROM replays WHERE idempotency_key = ?",
+                (idempotency_key,),
+            ).fetchone()
+            if existing is None:  # pragma: no cover - the unique index guarantees one
+                raise
+            if int(existing["dead_letter_id"]) != dead_id:
+                raise ReplayConflict(idempotency_key) from None
+            return int(existing["delivery_id"]), True
+        return delivery_id, False
+
+    @_locked
+    def replay(self, dead_id: int, *, now: float) -> int | None:
+        """Queue the dead letter's stored body for its stored destination again."""
+        result = self.replay_event(dead_id, now=now)
+        return result[0] if result is not None else None
+
+    @_locked
+    def replays(self, dead_id: int) -> list[dict[str, Any]]:
+        """Replay history for one dead letter, with the current delivery status."""
+        rows = self._connection.execute(
+            "SELECT r.id, r.dead_letter_id, r.delivery_id, r.idempotency_key, r.created_at, "
+            "d.status, d.attempts, d.last_error "
+            "FROM replays r LEFT JOIN deliveries d ON d.id = r.delivery_id "
+            "WHERE r.dead_letter_id = ? ORDER BY r.id DESC",
+            (dead_id,),
+        ).fetchall()
+        return [dict(row) for row in rows]
 
     # ------------------------------------------------------------------ dashboard
 

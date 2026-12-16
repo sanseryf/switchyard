@@ -29,12 +29,17 @@ regression. Current release: 0.8.0.
 | SW-013 | Medium | Deployment docs needed an installable systemd path, schema placement, Docker port fix and volume layout. | Docker examples mount the config directory, use the configured database path and pass `--port 8080`; image exposes 8080; systemd and health docs updated. |
 | SW-010 | Medium | Route removal/rename stranding and retired-route replay needed an explicit contract. | Documented route lifecycle; removed/renamed routes dead-letter pending deliveries with `reason: route`; replay stays dead until the route id is restored; queued destinations remain stored. `tests/test_delivery.py`. |
 
+## Fixed on main, pending release
+
+| ID | Severity | Finding | Evidence / regression test |
+| --- | --- | --- | --- |
+| SW-016 | Low | Replay had no durable resolution state and was not idempotent; the original dead letter did not show later replay outcomes. | Replay records and delivery status are stored; `Idempotency-Key` returns the existing delivery for the same dead letter and conflicts for another; drawer shows replay history. `tests/test_api.py`. |
+
 ## Open
 
 | ID | Severity | Finding | Next step |
 | --- | --- | --- | --- |
 | SW-015 | Medium | No operator event/delivery lookup, paging, explicit resend, or rejected-webhook diagnostics. | Add lookup/paging, resend action, rejection counters and readiness checks. |
-| SW-016 | Low | Replay has no durable resolution state and is not idempotent; the original dead letter does not show later replay outcomes. | Persist replay history/status and add an idempotency key for repeated replay requests. |
 
 ## Review protocol
 
