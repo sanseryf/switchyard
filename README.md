@@ -212,11 +212,14 @@ The worker logs one JSON line per delivery outcome and an aggregate count.
       fail_on: error             # or "warning" to be stricter
 ```
 
-Before delivering, Switchyard posts `{payload, schema}` to Assay. A report with errors
-(or warnings, when `fail_on: warning`) dead-letters the payload with `reason:
-validation`, the report attached and no delivery attempt. If Assay is unreachable the
-delivery is *retried*, then dead-lettered with `reason: assay-error`. A broken validator
-must not silently drop traffic.
+Before delivering, Switchyard posts the original signed UTF-8 body to Assay's
+`/assay/batch` `texts` path (derived from the configured `/assay` URL). This preserves
+duplicate keys and syntax findings that a parse-and-reserialize would lose. A report
+with errors (or warnings, when `fail_on: warning`) dead-letters the payload with
+`reason: validation`, the report attached and no delivery attempt. If Assay is
+unreachable the delivery is *retried*, then dead-lettered with `reason: assay-error`.
+A broken validator must not silently drop traffic. Events created before raw-body
+storage fall back to the parsed payload.
 
 ### Dead letters and replay
 

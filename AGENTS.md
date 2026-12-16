@@ -8,11 +8,12 @@ delivery, a SQLite queue and a self-explaining DLQ. Assay is its sibling service
 
 ```powershell
 uv sync --extra dev
-uv run ruff format --check .
-uv run ruff check .
-uv run mypy
-uv run pytest
+uv run python scripts/verify.py
 ```
+
+`scripts/verify.py` runs formatting, lint, strict mypy and the test suite from any
+shell. The individual commands are `uv run ruff format --check .`, `uv run ruff check .`,
+`uv run mypy` and `uv run pytest`.
 
 - Tests use mocked HTTP transports and a fixed clock. Never call live GitHub, Jira,
   Assay or destinations from tests.
@@ -34,6 +35,8 @@ uv run pytest
 - `/health` must be cheap. Do not put `PRAGMA quick_check` in the hot path.
 - Assay validation is fail-closed: only a well-formed Assay report with integer
   `errors`, `warnings` and a `groups` list can pass. Invalid 4xx responses are permanent.
+- New events store the raw signed body and validate through Assay's batch `texts` path;
+  older events without raw bytes fall back to the parsed payload.
 - Replay uses the stored destination and body; changing a route must not silently
   redirect old dead letters. Replay requires `X-Requested-With: switchyard`.
 - The dashboard has no built-in authentication. Keep it private and do not expose

@@ -124,7 +124,11 @@ def create_app(
         if not delivery:
             raise HTTPException(status_code=400, detail="missing X-GitHub-Delivery")
         try:
-            payload = json.loads(body)
+            raw_body = body.decode("utf-8")
+        except UnicodeDecodeError as exc:
+            raise HTTPException(status_code=400, detail="payload is not UTF-8 JSON") from exc
+        try:
+            payload = json.loads(raw_body.lstrip("\ufeff"))
         except json.JSONDecodeError as exc:
             raise HTTPException(status_code=400, detail="payload is not valid JSON") from exc
         if not isinstance(payload, dict):
@@ -180,6 +184,7 @@ def create_app(
             route_payload,
             prepared,
             now=dispatch.now(),
+            raw_body=raw_body,
         )
         if duplicate:
             return _duplicate_response(event_id)

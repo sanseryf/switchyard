@@ -18,11 +18,16 @@ regression. Current release: 0.7.0.
 | SW-008 | Medium | Destination headers after env expansion could bypass validation; malformed destinations could crash the worker. | URL and expanded-header validation; per-delivery exceptions retried/dead-lettered instead of killing the worker. `tests/test_config.py`, `tests/test_delivery.py`. |
 | SW-017 | Medium | A delayed DLQ detail response could replace the currently open letter, so Replay acted on a different ID; the drawer hid the final error and attempts. | Detail loads carry a request token and stale responses are ignored; closing cancels the current request; drawer shows error and attempts. |
 
+## Fixed on main, pending release
+
+| ID | Severity | Finding | Evidence / regression test |
+| --- | --- | --- | --- |
+| SW-009 | High | Assay validation received a re-serialized object, so duplicate keys/BOM/syntax findings were lost. | Events store `raw`; claims attach it; Assay validation posts to `/assay/batch` `texts` and falls back to parsed payload for old events. `tests/test_api.py`. |
+
 ## Open
 
 | ID | Severity | Finding | Next step |
 | --- | --- | --- | --- |
-| SW-009 | High | Assay validation receives a re-serialized object, so duplicate keys/BOM/syntax layers never run. | Store the bounded raw signed body and validate through Assay's raw-text path. |
 | SW-010 | Medium | Route removal/rename stranding; retired-route replay and route-set changes need an explicit contract. | Define snapshot/drain semantics; test route rename, removal, addition and replay. |
 | SW-011 | Medium | No retention/archival or worker heartbeat; database grows without bound and `/health` stays green when the worker stops. | Add prune/archive with safety checks, worker heartbeat, queue-age metrics and alerts. |
 | SW-012 | High | Missing Host/Origin validation and authentication; DNS rebinding can expose payloads/replay. | Add Host allowlist, optional auth for UI/API, and same-origin checks; keep private by default. |

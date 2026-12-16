@@ -322,6 +322,48 @@ def test_duplicate_with_different_event_header_is_rejected(tmp_path: Path) -> No
     assert response.status_code == 409
 
 
+def test_assay_validation_uses_the_raw_signed_body(tmp_path: Path) -> None:
+    captured: dict = {}
+    report = {
+        "payloads_scanned": 1,
+        "errors": 0,
+        "warnings": 0,
+        "groups": [],
+    }
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "assay.test":
+            captured["path"] = request.url.path
+            captured["body"] = json.loads(request.content)
+            return httpx.Response(200, json=report)
+        return sink_response()
+
+    route = Route(
+        id="members",
+        event="member",
+        destination="http://sink.test/hook",
+        assay={"url": "http://assay.test/assay", "schema": {"type": "object"}},
+    )
+    client, store = make_client(tmp_path, handler, routes=[route])
+    body = b'{"members":[{"zip":"75071"}],"members":[{"zip":"07030"}]}'
+    response = client.post(
+        "/webhooks/github",
+        content=body,
+        headers={
+            "X-Hub-Signature-256": sign(SECRET, body),
+            "X-GitHub-Delivery": "raw-1",
+            "X-GitHub-Event": "member",
+            "content-type": "application/json",
+        },
+    )
+    assert response.status_code == 202
+    assert captured["path"] == "/assay/batch"
+    assert captured["body"]["texts"] == [body.decode("utf-8")]
+    event = store.find_event("raw-1")
+    assert event is not None
+    assert store.event(event)["raw"] == body.decode("utf-8")
+
+
 def test_duplicate_with_different_payload_is_rejected(tmp_path: Path) -> None:
     client, _ = make_client(tmp_path, lambda request: sink_response())
     assert post(client, push_payload(), delivery="d-1").status_code == 202

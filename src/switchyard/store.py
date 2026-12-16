@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Any, TypeVar, cast
 from uuid import uuid4
 
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS events (
@@ -26,6 +26,7 @@ CREATE TABLE IF NOT EXISTS events (
     delivery TEXT NOT NULL UNIQUE,
     event TEXT NOT NULL,
     payload TEXT NOT NULL,
+    raw TEXT,
     received_at REAL NOT NULL
 );
 CREATE TABLE IF NOT EXISTS deliveries (
@@ -129,6 +130,11 @@ class Store:
     def _migrate(self) -> None:
         """Apply additive migrations; the caller holds the write lock."""
         version = int(self._connection.execute("PRAGMA user_version").fetchone()[0])
+        event_columns = {
+            str(row["name"]) for row in self._connection.execute("PRAGMA table_info(events)")
+        }
+        if "raw" not in event_columns:
+            self._connection.execute("ALTER TABLE events ADD COLUMN raw TEXT")
         delivery_columns = {
             str(row["name"]) for row in self._connection.execute("PRAGMA table_info(deliveries)")
         }
@@ -220,12 +226,26 @@ class Store:
     # ------------------------------------------------------------------ events
 
     @_locked
-    def add_event(self, delivery: str, event: str, payload: dict[str, Any]) -> tuple[int, bool]:
+    def add_event(
+        self,
+        delivery: str,
+        event: str,
+        payload: dict[str, Any],
+        *,
+        raw_body: str | None = None,
+    ) -> tuple[int, bool]:
         """Insert once; ``(event_id, duplicate)`` on repeat delivery ids."""
         try:
             cursor = self._connection.execute(
-                "INSERT INTO events (delivery, event, payload, received_at) VALUES (?, ?, ?, ?)",
-                (delivery, event, json.dumps(payload, ensure_ascii=False), time.time()),
+                "INSERT INTO events (delivery, event, payload, raw, received_at) "
+                "VALUES (?, ?, ?, ?, ?)",
+                (
+                    delivery,
+                    event,
+                    json.dumps(payload, ensure_ascii=False),
+                    raw_body,
+                    time.time(),
+                ),
             )
             self._connection.commit()
             return int(cursor.lastrowid or 0), False
@@ -297,6 +317,7 @@ class Store:
         deliveries: list[tuple[str, str, str]],
         *,
         now: float,
+        raw_body: str | None = None,
     ) -> tuple[int, bool]:
         """Insert an event and all its deliveries in one transaction.
 
@@ -307,9 +328,9 @@ class Store:
         try:
             with self._connection:
                 cursor = self._connection.execute(
-                    "INSERT INTO events (delivery, event, payload, received_at) "
-                    "VALUES (?, ?, ?, ?)",
-                    (delivery, event, payload_text, now),
+                    "INSERT INTO events (delivery, event, payload, raw, received_at) "
+                    "VALUES (?, ?, ?, ?, ?)",
+                    (delivery, event, payload_text, raw_body, now),
                 )
                 event_id = int(cursor.lastrowid or 0)
                 for route_id, destination, body in deliveries:
@@ -377,7 +398,15 @@ class Store:
                 ") RETURNING *",
                 (now + lease_seconds, token, now, now, limit),
             ).fetchall()
-        return [dict(row) for row in rows]
+            result = []
+            for row in rows:
+                item = dict(row)
+                raw_row = self._connection.execute(
+                    "SELECT raw FROM events WHERE id = ?", (item["event_id"],)
+                ).fetchone()
+                item["event_raw"] = raw_row["raw"] if raw_row else None
+                result.append(item)
+        return result
 
     @_locked
     def claim_event(
@@ -400,7 +429,15 @@ class Store:
                 ") RETURNING *",
                 (now + lease_seconds, token, event_id, now, now, limit),
             ).fetchall()
-        return [dict(row) for row in rows]
+            result = []
+            for row in rows:
+                item = dict(row)
+                raw_row = self._connection.execute(
+                    "SELECT raw FROM events WHERE id = ?", (item["event_id"],)
+                ).fetchone()
+                item["event_raw"] = raw_row["raw"] if raw_row else None
+                result.append(item)
+        return result
 
     @_locked
     def pending_for_event(self, event_id: int) -> list[dict[str, Any]]:

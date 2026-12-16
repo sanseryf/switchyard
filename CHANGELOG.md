@@ -4,6 +4,19 @@ All notable changes to Switchyard are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Fixed
+
+- Ingest stores the original UTF-8 signed body and validates it through Assay's raw
+  `/assay/batch` `texts` path, so duplicate keys, BOMs and syntax-layer findings are no
+  longer normalized away before validation. Existing events without a stored raw body
+  fall back to the parsed payload.
+
+### Project layer
+
+- Added `scripts/verify.py` and documented one-command verification in `AGENTS.md`.
+
 ## [0.7.0] - 2026-12-16
 
 ### Reliability

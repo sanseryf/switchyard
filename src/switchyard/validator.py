@@ -29,11 +29,32 @@ class AssayValidator:
         """Create a validator with an HTTP client or transport."""
         self._client = client or httpx.Client(transport=transport)
 
-    def validate(self, stage: AssayStage, payload: dict[str, Any]) -> dict[str, Any]:
+    @staticmethod
+    def _batch_url(url: str) -> str:
+        """Derive Assay's batch endpoint from the single-payload endpoint URL."""
+        trimmed = url.rstrip("/")
+        if trimmed.endswith("/assay/batch"):
+            return trimmed
+        if trimmed.endswith("/assay"):
+            return trimmed + "/batch"
+        return trimmed
+
+    def validate(
+        self,
+        stage: AssayStage,
+        payload: dict[str, Any],
+        *,
+        raw: str | None = None,
+    ) -> dict[str, Any]:
         """POST one payload and schema to Assay, failing closed on an invalid report."""
-        body = {"payload": payload, "schema": stage.schema_ or {}}
+        if raw is None:
+            endpoint = stage.url
+            body: dict[str, Any] = {"payload": payload, "schema": stage.schema_ or {}}
+        else:
+            endpoint = self._batch_url(stage.url)
+            body = {"texts": [raw], "schema": stage.schema_ or {}}
         try:
-            response = self._client.post(stage.url, json=body, timeout=stage.timeout_seconds)
+            response = self._client.post(endpoint, json=body, timeout=stage.timeout_seconds)
         except httpx.HTTPError as exc:
             raise AssayError(f"assay unavailable: {exc}") from exc
         if response.status_code in {408, 409, 425, 429} or response.status_code >= 500:

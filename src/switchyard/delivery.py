@@ -132,7 +132,11 @@ class Dispatcher:
         payload = json.loads(delivery["payload"])
         if route.assay is not None:
             try:
-                report = self.validator.validate(route.assay, payload)
+                report = self.validator.validate(
+                    route.assay,
+                    payload,
+                    raw=delivery.get("event_raw"),
+                )
             except AssayPermanentError as exc:
                 dead = self._dead(delivery, "assay-error", str(exc), attempts=0)
                 return "dead" if dead else "stale"

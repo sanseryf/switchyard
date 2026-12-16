@@ -250,4 +250,4 @@ def test_concurrent_startup_on_an_old_schema_is_serialized(tmp_path: Path) -> No
         }
         assert {"claimed_until", "claim_token"} <= columns
         version = reopened._connection.execute("PRAGMA user_version").fetchone()[0]
-        assert version == 4
+        assert version == 5
