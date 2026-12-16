@@ -4,6 +4,35 @@ All notable changes to Switchyard are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [0.4.0] - 2026-12-16
+
+### Fixed
+
+- **A routing failure no longer poisons dedupe.** A transform that did not resolve
+  returned 500 after the event had been stored, so GitHub's retry was answered as a
+  duplicate with zero deliveries. Route bodies are now built before the event is stored;
+  the failure leaves no event behind.
+- **Ingest and replay no longer pull backoff rows forward.** `deliver_event` delivered
+  every pending row for the event, including ones waiting on a retry. Rows with
+  attempts and a future `next_attempt_at` are skipped; the worker owns them.
+- `mark_dead` updates the delivery and inserts the dead letter in one transaction.
+- Webhook bodies are capped by `max_body_bytes` (default 10 MiB) and oversized bodies
+  return 413.
+- Config now rejects empty assay schemas, a route with both `schema` and `schema_path`,
+  and malformed transform expressions at load time.
+
+### Added
+
+- **DLQ reason filter** in the dashboard, `/dlq?reason=`, and `switchyard dlq --reason`.
+- `switchyard dlq --json` and `switchyard events` for scripts and quick inspection.
+- `Store.find_event` for the pre-insert duplicate check.
+- `docs/MODULES.md`, a module-to-docs and tests map.
+
+### Documentation
+
+- Every module, class and function in `src/switchyard` now has a docstring; 81
+  definitions in total. `tests/test_docs.py` enforces it.
+
 ## [0.3.0] - 2026-11-26
 
 ### Changed

@@ -29,7 +29,9 @@ sudo systemctl daemon-reload
 sudo systemctl enable --now switchyard.service switchyard-worker.service
 ```
 
-Point the route file's `database:` at `/var/lib/switchyard/switchyard.db`.
+Point the route file's `database:` at `/var/lib/switchyard/switchyard.db`. The
+`max_body_bytes` option in the route file caps inbound webhook bodies; its default is
+10 MiB.
 
 ## Reverse proxy
 

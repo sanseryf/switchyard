@@ -6,7 +6,7 @@
 > routing, retries with backoff, and a dead-letter queue where every entry carries
 > the grouped validation report that stopped it.
 
-**Status: v0.3.0.** Milestones M1–M3 are built: signed GitHub ingest, routing,
+**Status: v0.4.0.** Milestones M1–M3 are built: signed GitHub ingest, routing,
 reliable delivery and the DLQ. The Assay validation stage (M8 in the Assay
 architecture) is wired through the HTTP API: a payload Assay rejects is dead-lettered
 with its report attached, so the queue answers *why* instead of *what*. The dashboard
@@ -88,7 +88,7 @@ rejects it and nothing reaches the receiver. The DLQ shows why:
 
 ```text
 $ uv run switchyard dlq --config examples/routes.yaml
-#1  validation  members-to-sink  2026-11-24 21:58 · assay: 1 groups, 1 errors
+#1  validation  members-to-sink  2026-11-24 21:58 · assay: 1 group, 1 error
 ```
 
 `GET /dlq/1` returns the full report: the fingerprint, `members[*].zip`, the hint about
@@ -113,8 +113,9 @@ uv run python examples/send_webhook.py --event member --delivery d-002 \
 - the loaded routes, with a marker for routes that validate with Assay
 - recent events and their per-route status
 - deliveries with a status filter and the last error
-- the dead-letter queue. Clicking a row shows the stored Assay report (path, message,
-  hint, samples), the delivery body and the original payload, with a Replay button.
+- the dead-letter queue, filtered by reason. Clicking a row shows the stored Assay report
+  (path, message, hint, samples), the delivery body and the original payload, with a
+  Replay button.
 
 It refreshes every five seconds, pauses while a dead letter is open, and reads only from
 the local database. Keep it on a private network: it shows payload bodies and delivery
@@ -132,7 +133,9 @@ Inter for UI and JetBrains Mono for paths and values. No external assets, no CDN
 `POST /webhooks/github` verifies `X-Hub-Signature-256` with HMAC-SHA256 over the exact
 bytes, using the secret named by `secret_env` (default `GITHUB_WEBHOOK_SECRET`). A bad
 or missing signature is `401`; a missing `X-GitHub-Delivery` is `400`; a repeat delivery
-id returns `200 {"duplicate": true}` without creating another event.
+id returns `200 {"duplicate": true}` without creating another event. A body over
+`max_body_bytes` returns `413`. A transform that does not resolve returns `500` and is
+not stored, so GitHub's retry is not swallowed as a duplicate while the route is broken.
 
 ### Routing
 
@@ -154,6 +157,20 @@ routes:
 
 `event` matches `X-GitHub-Event`; `action` optionally matches `payload.action`. Without
 `transform`, the destination receives `{event, delivery, payload}`.
+
+Top-level options in the route file:
+
+| Option | Default | Meaning |
+| --- | --- | --- |
+| `database` | `switchyard.db` | SQLite path, resolved relative to the route file |
+| `secret_env` | `GITHUB_WEBHOOK_SECRET` | Environment variable holding the webhook secret |
+| `poll_interval_seconds` | `2.0` | Worker sleep between due-delivery passes |
+| `backoff_seconds` | `5.0` | Base for capped exponential retry backoff |
+| `max_body_bytes` | `10485760` | Reject webhook bodies larger than this |
+| `routes` | empty | The route list |
+
+Transform expressions must be dotted paths; malformed expressions and empty schemas fail
+at startup. A route's `assay` block accepts either `schema` or `schema_path`, not both.
 
 ### Delivery
 
@@ -180,11 +197,14 @@ must not silently drop traffic.
 
 ```bash
 uv run switchyard dlq --config examples/routes.yaml        # list
+uv run switchyard dlq --config examples/routes.yaml --json --reason validation
+uv run switchyard events --config examples/routes.yaml --limit 20
 uv run switchyard replay 1 --config examples/routes.yaml   # queue and attempt again
 ```
 
 `POST /dlq/{id}/replay` does the same over HTTP. Replay reuses the stored body and
-destination; the payload is re-validated before it ships.
+destination; the payload is re-validated before it ships. Ingest and replay deliver due
+rows for the event; a row already waiting on backoff is not pulled forward.
 
 ## Deploying
 
@@ -238,7 +258,8 @@ Python 3.11 and 3.12.
   in `security.py` and a header name in the ingest route.
 - **Replay uses the stored route destination/body**, so changing a route does not move
   old dead letters to the new destination.
-- No UI yet: the JSON API and the CLI are the interfaces.
+- **The dashboard has no authentication.** Keep it on a private network or behind an
+  access proxy; it shows payload bodies and delivery history.
 
 ## Layout
 
@@ -253,10 +274,16 @@ src/switchyard/
   api.py         webhook ingest, dashboard routes, DLQ list/detail/replay
   templates/     the dashboard HTML shell
   static/        dashboard CSS, JS and self-hosted fonts
-  cli.py         serve, worker, dlq, replay, routes
+  cli.py         serve, worker, dlq, events, replay, routes
+docs/            module map
+deploy/          systemd units, env template, Dockerfile notes
 examples/        demo routes, schema, payloads, receiver and webhook sender
-tests/           security, config, routing, store, delivery, API, CLI
+tests/           security, config, routing, store, delivery, API, CLI, UI, docs
 ```
+
+[docs/MODULES.md](docs/MODULES.md) maps each module to the README section that explains
+it and to its tests. Every module, class and function in `src/switchyard` has a
+docstring; `tests/test_docs.py` enforces that.
 
 ## License
 
