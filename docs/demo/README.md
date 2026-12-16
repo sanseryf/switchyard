@@ -2,7 +2,7 @@
 
 [Watch the Switchyard walkthrough](switchyard-demo.mp4) (23 seconds, 1440x900, captioned, no audio).
 
-The recording uses the real Switchyard 0.8.0 dashboard, Assay 1.9.0 API, and a local
+The recording uses the real Switchyard 0.9.0 dashboard, Assay 1.10.0 API, and a local
 receiver. It shows:
 
 1. A signed `member` webhook whose payload Assay rejects: nothing reaches the receiver

@@ -56,3 +56,38 @@ jobs:
         run: docker build -t switchyard:ci .
       - name: Smoke-test the entry point
         run: docker run --rm switchyard:ci --version
+
+  browser:
+    name: browser smoke
+    needs: test
+    runs-on: ubuntu-latest
+    env:
+      GITHUB_WEBHOOK_SECRET: smoke-secret
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.12"
+
+      - name: Install uv
+        run: python -m pip install --disable-pip-version-check uv==0.12.5
+
+      - name: Install the project and browser test dependency
+        run: |
+          uv sync --extra dev
+          npm ci --prefix browser
+
+      - name: Start the server and worker, then run the browser smoke
+        env:
+          CHROME_PATH: /usr/bin/google-chrome
+        run: |
+          uv run switchyard serve --config browser/routes.yaml --port 8080 &
+          uv run switchyard worker --config browser/routes.yaml &
+          for attempt in {1..30}; do
+            if curl -fsS http://127.0.0.1:8080/health >/dev/null; then
+              break
+            fi
+            sleep 1
+          done
+          npm run smoke --prefix browser

@@ -6,7 +6,7 @@
 > routing, retries with backoff, and a dead-letter queue where every entry carries
 > the grouped validation report that stopped it.
 
-**Status: v0.8.0.** Milestones M1–M3 are built: signed GitHub ingest, routing,
+**Status: v0.9.0.** Milestones M1–M3 are built: signed GitHub ingest, routing,
 reliable delivery and the DLQ. The Assay validation stage (M8 in the Assay
 architecture) is wired through the HTTP API: a payload Assay rejects is dead-lettered
 with its report attached, so the queue answers *why* instead of *what*. The dashboard
@@ -308,15 +308,28 @@ resolve beside the route file, and the example database path is
 ## Development
 
 ```bash
+uv run python scripts/verify.py     # format, lint, mypy and tests
 uv run pytest                       # unit, delivery, API and CLI tests
-uv run pytest --cov=switchyard      # 91% coverage
+uv run pytest --cov=switchyard      # coverage
 uv run ruff check .
 uv run ruff format --check .
 uv run mypy                         # strict
 ```
 
 CI mirrors Assay: ruff, format check, `mypy --strict`, pytest with a coverage gate, on
-Python 3.11 and 3.12.
+Python 3.11 and 3.12, plus Docker and a browser smoke job. The browser job installs
+`browser/`, starts the real server and worker, creates a dead letter, and runs
+`npm run smoke --prefix browser`.
+
+The browser smoke needs a local Chrome. Locally:
+
+```bash
+uv run switchyard serve --config browser/routes.yaml --port 8080
+uv run switchyard worker --config browser/routes.yaml
+# another terminal
+npm ci --prefix browser
+npm run smoke --prefix browser
+```
 
 ## Limitations, stated plainly
 

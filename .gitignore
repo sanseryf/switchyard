@@ -19,6 +19,8 @@ state/
 .mypy_cache/
 .ruff_cache/
 .hypothesis/
+browser/node_modules/
+browser/state/
 .coverage
 .coverage.*
 htmlcov/

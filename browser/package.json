@@ -1,0 +1,12 @@
+{
+  "name": "switchyard-browser-smoke",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "smoke": "node smoke.mjs"
+  },
+  "devDependencies": {
+    "puppeteer-core": "^25.19.0"
+  }
+}

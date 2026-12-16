@@ -4,7 +4,7 @@ All notable changes to Switchyard are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [0.9.0] - 2026-12-16
 
 ### Added
 
@@ -13,6 +13,8 @@ All notable changes to Switchyard are recorded here. The format follows
   a different dead letter returns 409.
 - Replay history is stored and shown in the dead-letter drawer with delivery status,
   attempts and timestamp.
+- CI now runs a browser smoke job against the real dashboard and a real dead letter;
+  it checks focus retention, dialog semantics, inert background and replay history.
 
 ## [0.8.0] - 2026-12-16
 

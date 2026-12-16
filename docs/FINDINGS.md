@@ -2,7 +2,7 @@
 
 This ledger is the durable record of review findings. New reviews add IDs and evidence;
 fixed items keep their ID and move to Fixed so they are not re-reported without a
-regression. Current release: 0.8.0.
+regression. Current release: 0.9.0.
 
 ## Fixed in 0.7.0
 
@@ -29,11 +29,12 @@ regression. Current release: 0.8.0.
 | SW-013 | Medium | Deployment docs needed an installable systemd path, schema placement, Docker port fix and volume layout. | Docker examples mount the config directory, use the configured database path and pass `--port 8080`; image exposes 8080; systemd and health docs updated. |
 | SW-010 | Medium | Route removal/rename stranding and retired-route replay needed an explicit contract. | Documented route lifecycle; removed/renamed routes dead-letter pending deliveries with `reason: route`; replay stays dead until the route id is restored; queued destinations remain stored. `tests/test_delivery.py`. |
 
-## Fixed on main, pending release
+## Fixed in 0.9.0
 
 | ID | Severity | Finding | Evidence / regression test |
 | --- | --- | --- | --- |
 | SW-016 | Low | Replay had no durable resolution state and was not idempotent; the original dead letter did not show later replay outcomes. | Replay records and delivery status are stored; `Idempotency-Key` returns the existing delivery for the same dead letter and conflicts for another; drawer shows replay history. `tests/test_api.py`. |
+| SW-018 | Medium | The dashboard had no browser test in CI, so focus, dialog, and filter races were only probed manually. | CI browser job starts the real server and worker, creates a real dead letter, and checks focus retention, dialog semantics, inert background and replay history. `browser/smoke.mjs`. |
 
 ## Open
 

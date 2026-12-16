@@ -1,0 +1,11 @@
+database: state/browser-smoke.db
+secret_env: GITHUB_WEBHOOK_SECRET
+allowed_hosts:
+  - localhost
+  - 127.0.0.1
+  - testserver
+routes:
+  - id: browser-smoke
+    event: push
+    destination: http://127.0.0.1:9/hook
+    retries: 0
